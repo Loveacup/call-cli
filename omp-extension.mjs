@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
-const actions = new Set(['start', 'list', 'status', 'events', 'reply', 'dialogue', 'permission', 'intervene', 'cancel', 'close', 'release_only', 'recovery_status']);
+const actions = new Set(['start', 'list', 'status', 'events', 'reply', 'dialogue', 'permission', 'intervene', 'cancel', 'close', 'settle_lost_runner', 'release_only', 'recovery_status']);
 const readOnlyActions = new Set(['list', 'status', 'events', 'recovery_status']);
 const fields = new Set(['action', 'task_id', 'agent', 'device', 'cwd', 'prompt', 'write', 'resource', 'clear_timeout', 'model', 'effort', 'agy_approval', 'agy_swarm', 'agy_worker_model', 'agy_mode', 'remote_shell', 'skills', 'group', 'question_id', 'question_ids', 'blocker_interaction_seq', 'command_id', 'target_command_id', 'withdraw', 'expected_turn', 'after', 'permission_id', 'script_sha256', 'decision', 'abandon']);
 const terminal = new Set(['completed', 'cancelled', 'unknown', 'closed']);
@@ -133,6 +133,7 @@ export function createAdapter(pi, {request = bridgeRequest, db = process.env.CAL
       if (args.action === 'dialogue' && (!args.command_id || !Number.isInteger(args.expected_turn) || args.expected_turn < 1)) throw new Error('dialogue requires expected_turn and stable command_id');
       if (Object.hasOwn(args, 'target_command_id') && args.target_command_id !== undefined && args.action !== 'dialogue') throw new Error('target_command_id requires dialogue');
       if (Object.hasOwn(args, 'withdraw') && args.withdraw !== undefined && (args.action !== 'dialogue' || typeof args.withdraw !== 'boolean')) throw new Error('withdraw requires dialogue and a boolean');
+      if (args.action === 'settle_lost_runner' && (!Number.isInteger(args.expected_turn) || args.expected_turn < 1)) throw new Error('settle_lost_runner requires observed expected_turn');
       if (args.action === 'release_only' && (!Number.isInteger(args.expected_turn) || args.expected_turn < 1)) throw new Error('release_only requires observed expected_turn');
       if (Object.hasOwn(args, 'abandon') && (args.action !== 'release_only' || typeof args.abandon !== 'boolean')) throw new Error('abandon requires release_only and a boolean');
       const hasQuestionId = Object.hasOwn(args, 'question_id') && args.question_id !== undefined;
@@ -183,7 +184,7 @@ export function createAdapter(pi, {request = bridgeRequest, db = process.env.CAL
           }
           return observed;
         }
-        if (!['start', 'release_only'].includes(args.action)) throw new Error('Current host session is not bound');
+        if (!['start', 'release_only', 'settle_lost_runner'].includes(args.action)) throw new Error('Current host session is not bound');
         let pending = pendingBindings.get(bindingKey);
         if (!pending) {
           const expectedGeneration = generation;
@@ -203,7 +204,16 @@ export function createAdapter(pi, {request = bridgeRequest, db = process.env.CAL
       const result = await call(binding, args, args.action === 'start' ? {host_context: hostContext(ctx)} : {});
       if (!live(binding, ctx)) throw new Error('Host session changed; action outcome must be reconciled, not replayed');
       if (!readOnlyActions.has(args.action)) {
-        if (result.task) {
+        if (args.action === 'settle_lost_runner') {
+          const id = result.resource_recovery?.task_id ?? args.task_id;
+          if (id) {
+            binding.tasks.delete(id);
+            if (binding.timer && ![...binding.tasks.values()].some(track => track.active)) {
+              binding.ctx.clearTimer(binding.timer);
+              binding.timer = undefined;
+            }
+          }
+        } else if (result.task) {
           const id = result.task.id;
           if (args.action === 'close' || args.action === 'release_only') {
             binding.tasks.delete(id);
@@ -256,7 +266,7 @@ export default function register(pi) {
       command_id: z.string().optional().describe('Stable intent ID; required for dialogue, reuse on retry'),
       target_command_id: z.string().optional().describe('Optional dialogue-only target command_id to withdraw or supersede while still accepted'),
       withdraw: z.boolean().optional().describe('Optional dialogue-only flag to withdraw target_command_id without sending a new prompt'),
-      expected_turn: z.number().int().positive().optional().describe('Observed turn; required for dialogue and release_only'), after: z.number().optional()}).strict(),
+      expected_turn: z.number().int().positive().optional().describe('Observed turn; required for dialogue, settle_lost_runner, and release_only'), after: z.number().optional()}).strict(),
     async execute(_id, args, _signal, _onUpdate, ctx) {
       const result = await adapter.execute(args, ctx);
       return {content: [{type: 'text', text: JSON.stringify(result)}]};

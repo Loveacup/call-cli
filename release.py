@@ -11,11 +11,11 @@ import stat
 import time
 
 try:
-    from .bridge import Store, Origin
-    from .recovery import _is_settled_missing_final, _runner_inactive
+    from .bridge import Store, Origin, TurnFence
+    from .recovery import _is_settled_missing_final, _runner_inactive, inspect_runner_liveness, recovery_card
 except ImportError:
-    from bridge import Store, Origin
-    from recovery import _is_settled_missing_final, _runner_inactive
+    from bridge import Store, Origin, TurnFence
+    from recovery import _is_settled_missing_final, _runner_inactive, inspect_runner_liveness, recovery_card
 
 
 def canonical(value):
@@ -64,6 +64,7 @@ class Release:
     @staticmethod
     def install(db):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_fences'").fetchone():
+            TurnFence.sync_triggers(db)
             return
         statements = [
             '''CREATE TABLE IF NOT EXISTS release_fences (
@@ -107,6 +108,7 @@ class Release:
         ])
         for statement in statements:
             db.execute(statement)
+        TurnFence.sync_triggers(db)
 
     def __init__(self, home, policy, backend, *, clock=time.time):
         self.home = Path(home).resolve()
@@ -387,6 +389,206 @@ def _retire_unlaunched_queue(db, task, origin):
     task.update(state='cancelled', prompt='')
     return release_resources(db, task, source='unlaunched-queue-retirement', actor=asdict(origin),
                              risk='Cancelled before launch; no backend action or business success')
+
+
+def _existing_turn_fence_receipt(db, task_id, expected_turn, task):
+    if task.get('turn') != expected_turn or task.get('turn_fenced') != expected_turn:
+        return None
+    if not TurnFence._has_table(db, 'turn_fences'):
+        return None
+    row = db.execute(
+        'SELECT receipt FROM turn_fences WHERE task=? AND turn=?', (task_id, expected_turn)
+    ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def settle_lost_runner(store, origin, task_id, expected_turn):
+    """Step 1: prove runner death, settle active turn to unknown/HOLD, and fence turn."""
+    import dataclasses
+    task = store.release_target(task_id, origin)
+    if type(expected_turn) is not int or expected_turn < 1:
+        raise ValueError('settle_lost_runner requires the observed expected_turn')
+    if task.get('turn') != expected_turn:
+        raise ValueError('settle_lost_runner requires the observed expected_turn')
+    with store.ro_connect() as db:
+        db.execute('BEGIN')
+        existing = _existing_turn_fence_receipt(db, task_id, expected_turn, task)
+        if existing is not None:
+            return existing
+    if task.get('state') not in {'cancelling', 'running'} or task.get('release_epoch'):
+        raise ValueError('Lost-runner settlement requires active running or cancelling turn without release_epoch')
+    pid = task.get('runner_pid')
+    if type(pid) is not int or pid < 1:
+        raise ValueError('Lost-runner settlement requires a positive integer runner_pid')
+
+    liveness = inspect_runner_liveness(task)
+    if liveness.get('proven_dead') is not True:
+        raise ValueError(
+            'Runner activity unverified or still active ('
+            + str(liveness.get('reason_code', 'unknown'))
+            + '); retain reservation'
+        )
+
+    actor = dataclasses.asdict(origin)
+    with store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT data FROM tasks WHERE id=?', (task_id,)).fetchone()
+        if not row:
+            raise KeyError('Unknown call-cli task')
+        current = json.loads(row[0])
+        if hasattr(store, '_release_authorized'):
+            store._release_authorized(current, origin)
+        elif not store._allows(Origin(**current.get('controller', current['origin'])).key(), origin):
+            raise PermissionError('Task belongs to another controller')
+        existing = _existing_turn_fence_receipt(db, task_id, expected_turn, current)
+        if existing is not None:
+            return existing
+        if current != task:
+            raise ValueError('Lost-runner settlement snapshot changed')
+        if (current.get('turn') != expected_turn
+                or current.get('state') not in {'cancelling', 'running'}
+                or current.get('release_epoch')):
+            raise ValueError('Lost-runner settlement snapshot is no longer eligible')
+        cur_pid = current.get('runner_pid')
+        if type(cur_pid) is not int or cur_pid < 1:
+            raise ValueError('Lost-runner settlement requires a positive integer runner_pid')
+        if liveness.get('reason_code') == 'pid_not_found':
+            try:
+                os.kill(cur_pid, 0)
+            except ProcessLookupError:
+                pass
+            except (OSError, TypeError, ValueError, OverflowError):
+                raise ValueError('Runner PID could not be verified dead inside transaction; retain reservation') from None
+            else:
+                raise ValueError('Runner PID became observable inside transaction; retain reservation')
+
+        now = time.time()
+        previous_state = current['state']
+        reason_code = liveness['reason_code']
+        risk = ('Runner process proven lost, but arbitrary detached descendants are NOT proven stopped; '
+                'native/detached work may still be active; explicit release_only required to release ownership')
+        public_loss = {
+            'operation': 'settle_lost_runner',
+            'state': 'unknown',
+            'phase': 'hold',
+            'stage': 'runner',
+            'reason_code': reason_code,
+            'liveness_check': liveness.get('check'),
+            'turn': expected_turn,
+            'turn_fenced': expected_turn,
+            'lost_pid': cur_pid,
+            'prior_state': previous_state,
+            'settled_at': now,
+            'all_descendants_proven_stopped': False,
+            'arbitraryDetachedDescendantsProven': False,
+            'external_close_attempted': False,
+        }
+        receipt = dict(
+            public_loss,
+            business_state='unknown',
+            resource_state=current.get('resource_state') or 'unknown',
+            launch_id=current.get('launch_id'),
+            epoch=current.get('control_epoch', 1),
+            actor=actor,
+            risk=risk,
+        )
+
+        current.update(
+            state='unknown',
+            runner_pid=0,
+            prompt='',
+            turn_fenced=expected_turn,
+            runner_loss=public_loss,
+            native_phase='unknown',
+        )
+        if not current.get('settlement_note'):
+            current['settlement_note'] = (
+                f'Runner process lost before settlement (turn {expected_turn}, reason={reason_code}); '
+                'outcome unknown, arbitrary descendants not proven stopped. Preserve HOLD; run release_only to release.'
+            )
+        if (isinstance(current.get('native_input'), dict)
+                or current.get('agy_swarm') == 'native'
+                or current.get('backend') == 'oar'):
+            native_input = current.setdefault('native_input', {})
+            native_input['accepting'] = False
+            if 'settling' in native_input:
+                native_input['settling'] = False
+        if isinstance(current.get('native_observation'), dict):
+            current['native_observation']['input_available'] = False
+
+        # Update in-flight turn/dialogue/permission commands while keeping pending intervention non-resumable.
+        for cid, entry in current.get('commands', {}).items():
+            if not isinstance(entry, dict):
+                continue
+            status = entry.get('status')
+            if entry.get('target_turn') == expected_turn and status in {'queued', 'target_started'}:
+                entry['status'] = 'target_unknown'
+                if current.get('intervention', {}).get('command_id') == cid:
+                    current['intervention']['status'] = 'target_unknown'
+            elif entry.get('kind', 'dialogue') == 'dialogue' and (
+                entry.get('turn') == expected_turn
+                or (entry.get('intent') or {}).get('expected_turn') == expected_turn
+            ):
+                if status in {'claimed', 'send_started'}:
+                    entry['status'] = 'unknown'
+                elif status == 'accepted':
+                    entry['status'] = 'not_sent'
+            elif entry.get('kind') == 'permission' and (
+                entry.get('turn') == expected_turn
+                or (entry.get('intent') or {}).get('expected_turn') == expected_turn
+            ):
+                if status == 'send_started':
+                    entry['status'] = 'unknown'
+                elif status in {'pending', 'decided'}:
+                    entry['status'] = 'not_sent'
+
+        perm = current.get('native_permission')
+        if isinstance(perm, dict) and perm.get('status') in {'pending', 'decided', 'send_started'}:
+            perm['status'] = 'unknown' if perm['status'] == 'send_started' else 'not_sent'
+            if perm.get('command_id') and perm['command_id'] in current.get('commands', {}):
+                current['commands'][perm['command_id']]['status'] = perm['status']
+
+        store._save(db, current)
+        TurnFence.install(db)
+
+        token = str(expected_turn) + ':settled'
+        event = {
+            'token': token,
+            'kind': 'unknown',
+            'text': (
+                f'Runner process lost before settlement (turn {expected_turn}, reason={reason_code}); '
+                'outcome unknown, arbitrary descendants not proven stopped. Preserve HOLD; no automatic replay.'
+            ),
+            'turn': expected_turn,
+            'lost_pid': cur_pid,
+            'reason_code': reason_code,
+            'question_ids': current.get('questions', []),
+            'answer_tail': '',
+            'attention_required': True,
+            'notification_scope': 'originating-session',
+            'all_descendants_proven_stopped': False,
+            'delivery': 'event-generated; host receipt and consumption unverified',
+            'recovery': recovery_card(current, store.path),
+        }
+        event['next_action'] = (
+            str(current.get('agent', 'task')).upper()
+            + ' runner lost; outcome unknown. Do not replay automatically. '
+            + event['recovery']['next_action']
+        )
+        inserted = db.execute(
+            'INSERT OR IGNORE INTO events VALUES (?,?,?)',
+            (task_id, token, json.dumps(event)),
+        )
+        if inserted.rowcount:
+            event['seq'] = inserted.lastrowid
+            event['recovery']['seq'] = inserted.lastrowid
+
+        db.execute(
+            'INSERT INTO turn_fences(task, turn, launch_id, epoch, reason, receipt, fenced_at) VALUES (?,?,?,?,?,?,?)',
+            (task_id, expected_turn, current.get('launch_id') or '', current.get('control_epoch', 1),
+             reason_code, canonical(receipt), now),
+        )
+    return receipt
 
 
 def release_only_task(store, origin, task_id, expected_turn, *, backend=None, abandon=False):

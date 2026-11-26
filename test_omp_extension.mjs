@@ -1567,3 +1567,112 @@ test('registered OMP tool Zod schema advertises all 11 AGY alias bases and agy_s
   assert.ok(agySwarmDescribe);
   assert.ok(agySwarmDescribe.args[0].includes('bare=off, s/t=native'));
 });
+
+test('settle_lost_runner pre-bind validation, schema, and two-step real omp_bridge roundtrip', async () => {
+  const enums = [];
+  const chain = new Proxy({}, {get: () => () => chain});
+  const z = new Proxy({}, {get: (_target, name) => (...args) => {if (name === 'enum') enums.push(args[0]); return chain;}});
+  register({zod: z, registerTool: () => {}, on: () => {}});
+  assert.ok(enums.some(values => values.includes('settle_lost_runner')));
+
+  const f = fixture(async r => {
+    if (r.action === 'bind') return {capability: 'cap'};
+    if (r.args.action === 'start') return {task: {id: 'task-lost', state: 'queued', turn: 1}};
+    if (r.args.action === 'settle_lost_runner') return {
+      resource_recovery: {task_id: r.args.task_id, turn: 1, business_state: 'unknown', resource_state: 'unknown', write: true, receipt: null},
+      receipt: {operation: 'settle_lost_runner', state: 'unknown', phase: 'hold', stage: 'runner', reason_code: 'pid_not_found', turn_fenced: 1, prior_state: 'cancelling', business_state: 'unknown', resource_state: 'unknown', external_close_attempted: false, all_descendants_proven_stopped: false, arbitraryDetachedDescendantsProven: false},
+    };
+    return {task: {id: 'task-lost', state: 'unknown'}, events: []};
+  });
+  for (const bad of [
+    {action: 'settle_lost_runner', task_id: 't1'},
+    {action: 'settle_lost_runner', task_id: 't1', expected_turn: 0},
+    {action: 'settle_lost_runner', task_id: 't1', expected_turn: '1'},
+    {action: 'settle_lost_runner', task_id: 't1', expected_turn: 1, abandon: true},
+  ]) {
+    await assert.rejects(f.adapter.execute(bad, f.ctx));
+  }
+  assert.equal(f.calls.length, 0);
+
+  // Unbound host session can auto-bind and run settle_lost_runner without scheduling a poll timer.
+  const settled = await f.adapter.execute({action: 'settle_lost_runner', task_id: 'task-lost', expected_turn: 1}, f.ctx);
+  assert.equal(settled.task, undefined);
+  assert.equal(settled.resource_recovery.resource_state, 'unknown');
+  assert.equal(settled.receipt.operation, 'settle_lost_runner');
+  assert.equal(f.calls[0].action, 'bind');
+  assert.equal(f.calls[1].args.action, 'settle_lost_runner');
+  assert.equal(f.timers.length, 0);
+
+  // Active task timer clears when settle_lost_runner succeeds without result.task.
+  await f.adapter.execute({action: 'start', agent: 'omp', cwd: '/work', prompt: 'active'}, f.ctx);
+  assert.equal(f.timers.length, 1);
+  await f.adapter.execute({action: 'settle_lost_runner', task_id: 'task-lost', expected_turn: 1}, f.ctx);
+  assert.equal(f.timers.length, 0);
+  f.adapter.detach();
+
+  // Real omp_bridge.py subprocess: Step 1 -> recovery_status -> Step 2 (release_only abandon).
+  const {mkdtemp, rm} = await import('node:fs/promises');
+  const {execFileSync} = await import('node:child_process');
+  const {tmpdir} = await import('node:os');
+  const {join, dirname} = await import('node:path');
+  const {fileURLToPath} = await import('node:url');
+  const root = await mkdtemp(join(tmpdir(), 'callcli-omp-lost-'));
+  const previous = process.env.CALL_CLI_PYTHON;
+  const implDir = dirname(fileURLToPath(import.meta.url));
+  const dbPath = join(root, 'tasks.db');
+  try {
+    process.env.CALL_CLI_PYTHON = 'python3';
+    const seedScript = `
+import json, subprocess, sys
+from omp_bridge import HostBridge
+db_path, cwd = sys.argv[1], sys.argv[2]
+p = subprocess.Popen([sys.executable, '-c', 'pass'])
+p.wait()
+hb = HostBridge(db_path, launch=lambda t: None)
+other = {'session_id': 'CANARY_ORIG_SID', 'agent_id': 'CANARY_ORIG_AGENT'}
+cap = hb.bind(other)
+t = hb.handle(other, cap, {'action': 'start', 'agent': 'agy', 'cwd': cwd, 'prompt': 'CANARY_LOST_PROMPT', 'write': True, 'group': 'CANARY_GROUP'})['task']
+hb.store.update(t['id'], state='cancelling', runner_pid=p.pid, agy_swarm='native', native_session_id='CANARY_NAT_SID', questions=['CANARY_Q'], answers={'CANARY_Q': 'CANARY_ANS'}, error='CANARY_ERR', settlement_note='CANARY_NOTE')
+print(json.dumps({'task_id': t['id']}))
+`;
+    const seeded = JSON.parse(execFileSync('python3', ['-B', '-c', seedScript, dbPath, root], {cwd: implDir, encoding: 'utf8'}));
+    const f2 = fixture();
+    const adapter = createAdapter({sendMessage: () => {}}, {db: dbPath, pollMs: 60000});
+
+    const pre = await adapter.execute({action: 'recovery_status', task_id: seeded.task_id}, f2.ctx);
+    assert.equal(pre.resource_recovery.resource_state, 'cancelling');
+
+    const step1 = await adapter.execute({action: 'settle_lost_runner', task_id: seeded.task_id, expected_turn: 1}, f2.ctx);
+    assert.deepEqual(Object.keys(step1).sort(), ['receipt', 'resource_recovery']);
+    assert.equal(step1.task, undefined);
+    assert.equal(step1.recovery, undefined);
+    assert.deepEqual(step1.resource_recovery, {
+      task_id: seeded.task_id, turn: 1, business_state: 'unknown', resource_state: 'unknown', write: true, receipt: null,
+    });
+    assert.deepEqual(step1.receipt, {
+      operation: 'settle_lost_runner', state: 'unknown', phase: 'hold', stage: 'runner', reason_code: 'pid_not_found',
+      turn_fenced: 1, prior_state: 'cancelling', business_state: 'unknown', resource_state: 'unknown',
+      external_close_attempted: false, all_descendants_proven_stopped: false, arbitraryDetachedDescendantsProven: false,
+    });
+    const dumped1 = JSON.stringify(step1);
+    assert.ok(!dumped1.includes('CANARY_'));
+    assert.ok(!dumped1.includes('host-a'));
+    assert.ok(!dumped1.includes(root));
+
+    const mid = await adapter.execute({action: 'recovery_status', task_id: seeded.task_id}, f2.ctx);
+    assert.deepEqual(step1.resource_recovery, mid.resource_recovery);
+    assert.equal(mid.resource_recovery.business_state, 'unknown');
+    assert.equal(mid.resource_recovery.resource_state, 'unknown');
+    assert.equal(mid.resource_recovery.receipt, null);
+
+    const step2 = await adapter.execute({action: 'release_only', task_id: seeded.task_id, expected_turn: 1, abandon: true}, f2.ctx);
+    assert.equal(step2.task.resource_state, 'released');
+    const post = await adapter.execute({action: 'recovery_status', task_id: seeded.task_id}, f2.ctx);
+    assert.equal(post.resource_recovery.resource_state, 'released');
+    adapter.detach();
+  } finally {
+    if (previous === undefined) delete process.env.CALL_CLI_PYTHON;
+    else process.env.CALL_CLI_PYTHON = previous;
+    await rm(root, {recursive: true, force: true});
+  }
+});

@@ -11,13 +11,13 @@ from .native_continuity import NativeStore as Store
 from .transport import device_identity
 from .backends import BACKENDS, prepare_start
 from .skills import SKILLS_SCHEMA
-from .recovery import diagnostic_projection, recovery_card, resource_recovery_projection
+from .recovery import diagnostic_projection, lost_runner_settlement_projection, recovery_card, resource_recovery_projection
 
 SCHEMA={
     'name':'call_cli',
     'description':'Coordinate OMP, Codex, Pi or AGY via ACPX. Starts a native tracked background task with progress/completion returned to this exact Hermes session/topic. Use task_id for status/events/reply/intervene/cancel/close; never guess the latest session.',
     'parameters':{'type':'object','properties':{
-        'action':{'type':'string','enum':['start','list','status','events','reply','dialogue','permission','intervene','cancel','close','reconcile','release_only','recovery_status'], 'description':'list/status/events/recovery_status are strictly read-only. recovery_status: read-only exact-task resource_recovery and closed-set diagnostic projection for current authorized release profile; no business content, paths, routes, or control. intervene: retry with the same command_id after cancellation settles to launch the successor turn. release_only: release an exact unknown task using observed expected_turn, or explicitly retire a proven unlaunched local read-only standalone queue entry with abandon=true. For a settled local non-native exact record, close at most once and verify strictly; uncertainty retains HOLD. For unknown tasks, abandon=true releases ownership without stop proof; native/detached work may still be active. No business continuation or success claim'},
+        'action':{'type':'string','enum':['start','list','status','events','reply','dialogue','permission','intervene','cancel','close','reconcile','settle_lost_runner','release_only','recovery_status'], 'description':'list/status/events/recovery_status are strictly read-only. recovery_status: read-only exact-task resource_recovery and closed-set diagnostic projection for current authorized release profile; no business content, paths, routes, or control. intervene: retry with the same command_id after cancellation settles to launch the successor turn. settle_lost_runner: Step 1 recovery when an active running/cancelling turn loses its daemonless runner process (dead/zombie/PID-reused); verifies runner death, settles turn to unknown/HOLD retaining write lock, and fences the turn before Step 2 release_only; returns only closed-set resource_recovery and sanitized receipt (no task record, business content, paths, routes, or actor). release_only: release an exact unknown task using observed expected_turn, or explicitly retire a proven unlaunched local read-only standalone queue entry with abandon=true. For a settled local non-native exact record, close at most once and verify strictly; uncertainty retains HOLD. For unknown tasks, abandon=true releases ownership without stop proof; native/detached work may still be active. No business continuation or success claim'},
         'task_id':{'type':'string'},
         'permission_id':{'type':'string'},
         'script_sha256':{'type':'string'},
@@ -42,7 +42,7 @@ SCHEMA={
         'blocker_interaction_seq':{'type':'integer','minimum':0,'description':'Optional dialogue-only active incomplete_question blocker interaction_seq (>=0) to explicitly supersede after review; mutually exclusive with question_id, question_ids and withdraw'},
         'target_command_id':{'type':'string','description':'Optional dialogue-only target command_id to withdraw or supersede while still accepted'},
         'withdraw':{'type':'boolean','description':'Optional dialogue-only flag to withdraw target_command_id without sending a new prompt'},
-        'expected_turn':{'type':'integer','description':'Observed turn; required for dialogue, release_only, cross-controller continuation, new no-question reply and native close/reconcile recovery'},
+        'expected_turn':{'type':'integer','description':'Observed turn; required for dialogue, settle_lost_runner, release_only, cross-controller continuation, new no-question reply and native close/reconcile recovery'},
         'abandon':{'type':'boolean','description':'release_only only: explicitly accept native/detached activity risk and release ownership without stop proof; never business success'},
         'after':{'type':'integer','default':0},
         'clear_timeout':{'type':'boolean','description':'reply/intervene only: clear an inherited execution limit on the next settled continuation; queued clearing is refused'},
@@ -105,8 +105,10 @@ class Coordinator:
                 'diagnostic': diagnostic_projection(task),
             }
         if action=='list':return {'tasks':[self.public(t) for t in store.list(origin, group=args.get('group'))]}
-        if action in {'status','events','reply','dialogue','permission','intervene','cancel','close','reconcile','release_only'}:
-            task=(store.release_target(args.get('task_id',''),origin) if action=='release_only'
+        if action in {'status','events','reply','dialogue','permission','intervene','cancel','close','reconcile','settle_lost_runner','release_only'}:
+            if action == 'settle_lost_runner' and set(args) - {'action', 'task_id', 'expected_turn'}:
+                raise ValueError('settle_lost_runner accepts only task_id and expected_turn')
+            task=(store.release_target(args.get('task_id',''),origin) if action in {'release_only','settle_lost_runner'}
                   else store.get(args.get('task_id',''),origin))
         if action=='start':
             agent=args.get('agent');device=args.get('device','local');cwd=args.get('cwd','');prompt=args.get('prompt','')
@@ -178,6 +180,12 @@ class Coordinator:
         if action=='cancel':
             task=store.request_cancel(task['id'],origin)
             return {'task':self.public(task),'note':'Cancellation requested; use status to confirm settlement'}
+        if action == 'settle_lost_runner':
+            from .release import settle_lost_runner
+            tid = args['task_id']
+            receipt = settle_lost_runner(store, origin, tid, args.get('expected_turn'))
+            current, release_receipt = store.recovery_snapshot(tid, origin)
+            return lost_runner_settlement_projection(current, receipt, release_receipt, task_id=tid)
         if action in {'close','reconcile','release_only'}:
             toolchain_bin = self.ctx.get_config('local_toolchain_bin', '')
             backend = None

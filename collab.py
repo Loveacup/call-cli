@@ -242,6 +242,14 @@ class Collaboration:
         self.store.request_cancel(task_id, self.origin(client))
         return self.status(client, task_id)
 
+    def settle_lost_runner(self, client, task_id, *, expected_turn):
+        from release import settle_lost_runner
+        from recovery import lost_runner_settlement_projection
+        origin = self.origin(client)
+        receipt = settle_lost_runner(self.store, origin, task_id, expected_turn)
+        task, release_receipt = self.store.recovery_snapshot(task_id, origin)
+        return lost_runner_settlement_projection(task, receipt, release_receipt, task_id=task_id)
+
     def release_only(self, client, task_id, *, expected_turn, abandon=False):
         from release import release_only_task
         from recovery import recovery_card, public_close_receipt
@@ -309,9 +317,12 @@ def main(argv=None):
     start.add_argument('--skills-json', help='JSON array of selections including optional source provenance')
     list_parser = sub.add_parser('list')
     list_parser.add_argument('--group', help='Filter listed tasks within this client origin by group label')
-    for action in ['status', 'events', 'wait', 'reply', 'dialogue', 'permission', 'intervene', 'cancel', 'close', 'release_only', 'recovery_status']:
+    for action in ['status', 'events', 'wait', 'reply', 'dialogue', 'permission', 'intervene', 'cancel', 'close', 'settle_lost_runner', 'release_only', 'recovery_status']:
         p = sub.add_parser(action)
         p.add_argument('--task', required=True)
+        if action == 'settle_lost_runner':
+            p.add_argument('--expected-turn', type=int, required=True,
+                           help='Observed active turn for proving runner death and fencing stale writes before release_only')
         if action == 'release_only':
             p.add_argument('--expected-turn', type=int, required=True,
                            help='Explicitly abandon unknown task ownership; native/detached work may still be active')

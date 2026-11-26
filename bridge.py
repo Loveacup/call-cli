@@ -117,6 +117,171 @@ def build_runtime_links(task):
     }
 
 
+class TurnFence:
+    """Durable turn-level SQLite fence installed lazily by Step 1 lost-runner settlement."""
+
+    @staticmethod
+    def _has_table(db, name):
+        return bool(db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone())
+
+    @classmethod
+    def has_fence_row(cls, db, task_id, turn=None):
+        if not cls._has_table(db, 'turn_fences'):
+            return False
+        if type(turn) is int:
+            return bool(db.execute(
+                'SELECT 1 FROM turn_fences WHERE task=? AND turn>=? LIMIT 1', (task_id, turn)
+            ).fetchone())
+        return bool(db.execute(
+            'SELECT 1 FROM turn_fences WHERE task=? LIMIT 1', (task_id,)
+        ).fetchone())
+
+    @classmethod
+    def _release_fences_has_data(cls, db):
+        if not cls._has_table(db, 'release_fences'):
+            return False
+        return any(row[1] == 'data' for row in db.execute('PRAGMA table_info(release_fences)'))
+
+    @classmethod
+    def sync_triggers(cls, db):
+        if not cls._has_table(db, 'turn_fences'):
+            return
+        has_release_data = cls._release_fences_has_data(db)
+        release_publish_allow = (
+            'AND NOT EXISTS (SELECT 1 FROM release_fences WHERE task=OLD.id AND data IS NEW.data)'
+            if has_release_data else ''
+        )
+        not_released_guard = (
+            'AND NOT EXISTS (SELECT 1 FROM release_fences WHERE task=OLD.id)'
+            if has_release_data else ''
+        )
+        db.execute('DROP TRIGGER IF EXISTS turn_fence_task_update')
+        db.execute(f'''CREATE TRIGGER turn_fence_task_update BEFORE UPDATE ON tasks
+            WHEN EXISTS (SELECT 1 FROM turn_fences WHERE task=OLD.id)
+              AND (
+                CASE
+                  WHEN OLD.data IS NULL OR NOT json_valid(OLD.data) THEN 1
+                  WHEN json_type(OLD.data) != 'object' THEN 1
+                  WHEN json_type(OLD.data, '$.turn') != 'integer' THEN 1
+                  ELSE EXISTS (
+                    SELECT 1 FROM turn_fences
+                    WHERE task=OLD.id AND turn=json_extract(OLD.data, '$.turn')
+                  )
+                END
+              )
+              AND NOT (NEW.id IS OLD.id AND NEW.owner IS OLD.owner AND NEW.data IS OLD.data)
+              {release_publish_allow}
+              AND NOT (
+                NEW.id IS OLD.id AND NEW.owner IS OLD.owner
+                {not_released_guard}
+                AND CASE
+                  WHEN OLD.data IS NULL OR NEW.data IS NULL
+                    OR NOT json_valid(OLD.data) OR NOT json_valid(NEW.data) THEN 0
+                  WHEN json_type(OLD.data) != 'object' OR json_type(NEW.data) != 'object' THEN 0
+                  WHEN json_extract(OLD.data, '$.state') != 'unknown'
+                    OR json_extract(NEW.data, '$.state') != 'unknown' THEN 0
+                  WHEN json_extract(OLD.data, '$.release_epoch') IS NOT NULL
+                    OR json_extract(NEW.data, '$.release_epoch') IS NOT NULL THEN 0
+                  WHEN json_type(NEW.data, '$.close_diagnostic') != 'object' THEN 0
+                  ELSE json(json_remove(NEW.data, '$.close_diagnostic')) IS json(json_remove(OLD.data, '$.close_diagnostic'))
+                END = 1
+              )
+            BEGIN SELECT RAISE(ABORT, 'Task turn fenced'); END''')
+
+    @classmethod
+    def install(cls, db):
+        db.execute('''CREATE TABLE IF NOT EXISTS turn_fences (
+            task TEXT NOT NULL,
+            turn INTEGER NOT NULL,
+            launch_id TEXT NOT NULL DEFAULT '',
+            epoch INTEGER NOT NULL DEFAULT 1,
+            reason TEXT NOT NULL,
+            receipt TEXT NOT NULL,
+            fenced_at REAL NOT NULL,
+            PRIMARY KEY (task, turn)
+        )''')
+        statements = [
+            '''CREATE TRIGGER IF NOT EXISTS turn_fence_task_delete BEFORE DELETE ON tasks
+            WHEN EXISTS (SELECT 1 FROM turn_fences WHERE task=OLD.id)
+              AND (
+                CASE
+                  WHEN OLD.data IS NULL OR NOT json_valid(OLD.data) THEN 1
+                  WHEN json_type(OLD.data) != 'object' THEN 1
+                  WHEN json_type(OLD.data, '$.turn') != 'integer' THEN 1
+                  ELSE EXISTS (
+                    SELECT 1 FROM turn_fences
+                    WHERE task=OLD.id AND turn=json_extract(OLD.data, '$.turn')
+                  )
+                END
+              )
+            BEGIN SELECT RAISE(ABORT, 'Task turn fenced'); END''',
+            '''CREATE TRIGGER IF NOT EXISTS turn_fence_task_insert BEFORE INSERT ON tasks
+            WHEN EXISTS (SELECT 1 FROM turn_fences WHERE task=NEW.id)
+            BEGIN SELECT RAISE(ABORT, 'Task turn fenced'); END''',
+            '''CREATE TRIGGER IF NOT EXISTS turn_fence_event_insert BEFORE INSERT ON events
+            WHEN EXISTS (SELECT 1 FROM turn_fences WHERE task=NEW.task)
+              AND (
+                CASE
+                  WHEN NEW.data IS NULL OR NOT json_valid(NEW.data) THEN 1
+                  WHEN json_type(NEW.data) != 'object' THEN 1
+                  WHEN json_type(NEW.data, '$.turn') IS NULL THEN (
+                    SELECT CASE
+                      WHEN data IS NULL OR NOT json_valid(data) THEN 1
+                      WHEN json_type(data) != 'object' THEN 1
+                      WHEN json_type(data, '$.turn') != 'integer' THEN 1
+                      ELSE json_extract(data, '$.turn') <= (SELECT MAX(turn) FROM turn_fences WHERE task=NEW.task)
+                    END FROM tasks WHERE id=NEW.task
+                  ) IS NOT 0
+                  WHEN json_type(NEW.data, '$.turn') != 'integer' THEN 1
+                  ELSE json_extract(NEW.data, '$.turn') <= (SELECT MAX(turn) FROM turn_fences WHERE task=NEW.task)
+                END
+              )
+            BEGIN SELECT RAISE(ABORT, 'Task turn fenced'); END''',
+            '''CREATE TRIGGER IF NOT EXISTS turn_fence_event_update BEFORE UPDATE ON events
+            WHEN (
+              EXISTS (SELECT 1 FROM turn_fences WHERE task=OLD.task)
+              AND (
+                NEW.task IS NOT OLD.task
+                OR CASE
+                     WHEN OLD.data IS NULL OR NOT json_valid(OLD.data) THEN 1
+                     WHEN json_type(OLD.data) != 'object' THEN 1
+                     WHEN json_type(OLD.data, '$.turn') != 'integer' THEN 1
+                     ELSE json_extract(OLD.data, '$.turn') <= (SELECT MAX(turn) FROM turn_fences WHERE task=OLD.task)
+                   END
+                OR CASE
+                     WHEN NEW.data IS NULL OR NOT json_valid(NEW.data) THEN 1
+                     WHEN json_type(NEW.data) != 'object' THEN 1
+                     WHEN json_type(NEW.data, '$.turn') != 'integer' THEN 1
+                     ELSE json_extract(NEW.data, '$.turn') <= (SELECT MAX(turn) FROM turn_fences WHERE task=OLD.task)
+                   END
+              )
+            ) OR (
+              EXISTS (SELECT 1 FROM turn_fences WHERE task=NEW.task)
+              AND CASE
+                    WHEN NEW.data IS NULL OR NOT json_valid(NEW.data) THEN 1
+                    WHEN json_type(NEW.data) != 'object' THEN 1
+                    WHEN json_type(NEW.data, '$.turn') != 'integer' THEN 1
+                    ELSE json_extract(NEW.data, '$.turn') <= (SELECT MAX(turn) FROM turn_fences WHERE task=NEW.task)
+                  END
+            )
+            BEGIN SELECT RAISE(ABORT, 'Task turn fenced'); END''',
+            '''CREATE TRIGGER IF NOT EXISTS turn_fence_event_delete BEFORE DELETE ON events
+            WHEN EXISTS (SELECT 1 FROM turn_fences WHERE task=OLD.task)
+              AND CASE
+                WHEN OLD.data IS NULL OR NOT json_valid(OLD.data) THEN 1
+                WHEN json_type(OLD.data) != 'object' THEN 1
+                WHEN json_type(OLD.data, '$.turn') != 'integer' THEN 1
+                ELSE json_extract(OLD.data, '$.turn') <= (SELECT MAX(turn) FROM turn_fences WHERE task=OLD.task)
+              END
+            BEGIN SELECT RAISE(ABORT, 'Task turn fenced'); END''',
+        ]
+        for stmt in statements:
+            db.execute(stmt)
+        cls.sync_triggers(db)
+
+
 class Store:
     read_only = False
 
@@ -233,14 +398,36 @@ class Store:
 
     @staticmethod
     def _save(db, task):
-        current = json.loads(db.execute('SELECT data FROM tasks WHERE id=?', (task['id'],)).fetchone()[0])
+        raw_current = db.execute('SELECT data FROM tasks WHERE id=?', (task['id'],)).fetchone()[0]
+        current = json.loads(raw_current)
         if current['state'] == 'closed' or current.get('release_epoch'):
             raise ValueError('Task is permanently fenced')
+        cur_turn = current.get('turn')
+        turn_fenced = (
+            (type(current.get('turn_fenced')) is int and type(cur_turn) is int and current['turn_fenced'] >= cur_turn)
+            or TurnFence.has_fence_row(db, task['id'], cur_turn)
+        )
+        if turn_fenced:
+            raw_new = json.dumps(task)
+            if raw_new == raw_current or task == current:
+                return
+            pre_fence_diag = (
+                current.get('state') == 'unknown'
+                and task.get('state') == 'unknown'
+                and not current.get('release_epoch')
+                and not task.get('release_epoch')
+                and isinstance(task.get('close_diagnostic'), dict)
+                and {k: v for k, v in task.items() if k != 'close_diagnostic'}
+                == {k: v for k, v in current.items() if k != 'close_diagnostic'}
+            )
+            if not pre_fence_diag:
+                raise ValueError('Task turn is fenced')
         if (('backend' in current or current.get('launch_id') or current['state'] != 'queued')
                 and task.get('backend') != current.get('backend')):
             raise ValueError('Task backend is immutable once bound')
         if current['turn'] != task['turn']:
             task.pop('close_diagnostic',None)
+            task.pop('runner_identity',None)
         if task.get('backend') == 'oar' and current['turn'] != task['turn']:
             task['oar_previous_cleanup_verified'] = bool(current.get('oar_cleanup', {}).get('process_exited') is True)
             task['oar_turn_started'] = False
@@ -286,6 +473,8 @@ class Store:
             db.execute('BEGIN IMMEDIATE')
             task = json.loads(db.execute('SELECT data FROM tasks WHERE id=?', (task_id,)).fetchone()[0])
             if (task['state'] != 'closed' and not task.get('release_epoch')
+                    and not (type(task.get('turn_fenced')) is int and turn <= task['turn_fenced'])
+                    and not TurnFence.has_fence_row(db, task_id, turn)
                     and task['turn'] == turn and task.get('launch_id') == launch_id):
                 if process_id is not None:
                     task['process_id'] = process_id
@@ -301,9 +490,14 @@ class Store:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT data FROM tasks WHERE id=?', (task_id,)).fetchone()
             task = json.loads(row[0])
+            event_turn = metadata.get('turn', task['turn'])
             if task['state'] == 'closed' or task.get('release_epoch'):
                 return False
-            if metadata.get('turn',task['turn']) != task['turn']:
+            if type(task.get('turn_fenced')) is int and type(event_turn) is int and event_turn <= task['turn_fenced']:
+                return False
+            if type(event_turn) is int and TurnFence.has_fence_row(db, task_id, event_turn):
+                return False
+            if event_turn != task['turn']:
                 return False
             if metadata.get('quiet_notice') and task['state'] != 'running':
                 return False
@@ -579,7 +773,10 @@ class Store:
     def _native_owned(self, db, task_id, turn, launch_id, epoch):
         task = json.loads(db.execute('SELECT data FROM tasks WHERE id=?', (task_id,)).fetchone()[0])
         if (self._native_binding(task) != dict(turn=turn, launch_id=launch_id, epoch=epoch)
-                or task.get('release_epoch') or task['state'] not in {'running', 'cancelling'}):
+                or task.get('release_epoch')
+                or (type(task.get('turn_fenced')) is int and turn <= task['turn_fenced'])
+                or TurnFence.has_fence_row(db, task_id, turn)
+                or task['state'] not in {'running', 'cancelling'}):
             raise ValueError('Native owner identity is stale or fenced')
         return task
 
@@ -648,7 +845,9 @@ class Store:
             db.execute('BEGIN IMMEDIATE')
             task=json.loads(db.execute('SELECT data FROM tasks WHERE id=?',(task_id,)).fetchone()[0])
             if (self._native_binding(task)!=dict(turn=turn,launch_id=launch_id,epoch=epoch)
-                    or task['state']=='closed' or task.get('release_epoch')): return False
+                    or task['state']=='closed' or task.get('release_epoch')
+                    or (type(task.get('turn_fenced')) is int and turn <= task['turn_fenced'])
+                    or TurnFence.has_fence_row(db, task_id, turn)): return False
             task.update(diagnostic)
             self._save(db,task)
             return True
@@ -658,7 +857,9 @@ class Store:
             db.execute('BEGIN IMMEDIATE')
             task = json.loads(db.execute('SELECT data FROM tasks WHERE id=?', (task_id,)).fetchone()[0])
             if (self._native_binding(task) != dict(turn=turn, launch_id=launch_id, epoch=epoch)
-                    or task['state'] == 'closed' or task.get('release_epoch')):
+                    or task['state'] == 'closed' or task.get('release_epoch')
+                    or (type(task.get('turn_fenced')) is int and turn <= task['turn_fenced'])
+                    or TurnFence.has_fence_row(db, task_id, turn)):
                 return 'stale'
             if fence_pending_intervention and task.get('intervention', {}).get('status') == 'pending':
                 return 'pending_intervention'
@@ -958,6 +1159,8 @@ class Store:
                     raise ValueError('command_id already used with different parameters')
                 if (self._same_principal(Origin(**task.get('controller', task['origin'])).key(), origin)
                         and not task.get('release_epoch')
+                        and not (type(task.get('turn_fenced')) is int and task['turn'] <= task['turn_fenced'])
+                        and not TurnFence.has_fence_row(db, task_id, task['turn'])
                         and task.get('intervention', {}).get('command_id') == command_id
                         and task['intervention'].get('status') == 'pending'
                         and commands[command_id].get('status') == 'pending'
@@ -1018,6 +1221,8 @@ class Store:
             task = self._owned(db, task_id, origin)
             entry = task.get('intervention', {})
             if (entry.get('status') == 'pending' and entry['source_turn'] == task['turn']
+                    and not (type(task.get('turn_fenced')) is int and task['turn'] <= task['turn_fenced'])
+                    and not TurnFence.has_fence_row(db, task_id, task['turn'])
                     and task['state'] in {'cancelled', 'completed', 'waiting_reply'}):
                 self._resume_intervention(db, task, entry)
                 self._save(db, task)
@@ -1092,7 +1297,10 @@ class Store:
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             task=json.loads(db.execute('SELECT data FROM tasks WHERE id=?',(task_id,)).fetchone()[0])
-            if task.get('release_epoch') or task['turn']!=turn or task['state'] not in {'running','cancelling'}:return False
+            if (task.get('release_epoch') or task['turn']!=turn
+                    or (type(task.get('turn_fenced')) is int and turn <= task['turn_fenced'])
+                    or TurnFence.has_fence_row(db, task_id, turn)
+                    or task['state'] not in {'running','cancelling'}):return False
             return self._finish_turn(db,task,state,rc,stop_reason,note,text=text,answer_tail=answer_tail)
 
     def _finish_turn(self,db,task,state,rc,stop_reason,note=None,*,text=None,answer_tail=''):

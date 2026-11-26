@@ -37,9 +37,9 @@ def run_task(db_path, task_id, *, turn=None, launch_id=None, epoch=None):
     if type(turn) is not int or type(epoch) is not int or not launch_id:
         raise ValueError('Dispatch requires turn, launch-id and epoch')
     try:
-        from .recovery import recovery_card
+        from .recovery import capture_runner_identity, recovery_card
     except ImportError:
-        from recovery import recovery_card
+        from recovery import capture_runner_identity, recovery_card
     counter = 0
     tool_notices = 0
     last_stage = None
@@ -55,7 +55,7 @@ def run_task(db_path, task_id, *, turn=None, launch_id=None, epoch=None):
         if not decision['deliver']:
             return
         print(json.dumps(dict(task_id=task_id,event=kind,text=text[:4000],
-                              event_id=token,seq=seq,**dict({'recovery':recovery_card(task,db_path,seq)},**extra)), ensure_ascii=False),flush=True)
+                              event_id=token,seq=seq,**dict({'recovery':recovery_card(task,db_path,seq,check_liveness=False)},**extra)), ensure_ascii=False),flush=True)
     def emit(kind,text,**extra):
         nonlocal counter, answer_tail
         counter += 1
@@ -65,7 +65,8 @@ def run_task(db_path, task_id, *, turn=None, launch_id=None, epoch=None):
         seq = store.event(task_id,token,kind,text,turn=turn,**extra)
         if seq:
             snapshot = store.get(task_id)
-            publish(kind, text, token, seq, turn=turn, recovery=recovery_card(snapshot,db_path,seq), **extra)
+            publish(kind, text, token, seq, turn=turn, recovery=recovery_card(snapshot,db_path,seq,check_liveness=False), **extra)
+    runner_identity = capture_runner_identity(turn=turn, launch_id=launch_id, epoch=epoch)
     # Claim exactly the queued turn; duplicate launches never replay provider work.
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -75,6 +76,10 @@ def run_task(db_path, task_id, *, turn=None, launch_id=None, epoch=None):
                 or current.get('control_epoch', 1) != epoch):
             raise ValueError('Dispatch identity is stale or turn already claimed')
         current.update(state='running',runner_pid=os.getpid())
+        if runner_identity is not None:
+            current['runner_identity'] = runner_identity
+        else:
+            current.pop('runner_identity', None)
         store._target_commands(current, 'target_started')
         store._save(db,current)
     task = store.get(task_id)

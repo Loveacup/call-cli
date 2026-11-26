@@ -58,7 +58,9 @@ class HostBridge(Collaboration):
         if not isinstance(value, dict):
             return value
         from recovery import public_close_receipt
-        result = {key:(public_close_receipt(item) if key == 'close_receipt' else HostBridge.public(item))
+        result = {key:(public_close_receipt(item) if key == 'close_receipt'
+                       else ({k: v for k, v in item.items() if k != 'actor'} if key == 'runner_loss' and isinstance(item, dict)
+                             else HostBridge.public(item)))
                   for key,item in value.items()
                   if key not in {'origin','prompt','reply_commands','controller','native_snapshot'}}
         if 'id' in value:
@@ -105,6 +107,7 @@ class HostBridge(Collaboration):
             'dialogue': {'task_id', 'prompt', 'command_id', 'expected_turn', 'question_id', 'question_ids', 'blocker_interaction_seq', 'target_command_id', 'withdraw'},
             'permission': {'task_id', 'expected_turn', 'command_id', 'permission_id', 'script_sha256', 'decision'},
             'intervene': {'task_id', 'prompt', 'command_id', 'clear_timeout', 'expected_turn'}, 'cancel': {'task_id'}, 'close': {'task_id'},
+            'settle_lost_runner': {'task_id', 'expected_turn'},
             'release_only': {'task_id', 'expected_turn', 'abandon'},
             'recovery_status': {'task_id'},
         }
@@ -114,6 +117,8 @@ class HostBridge(Collaboration):
             raise ValueError('call_cli_omp does not accept timeout; omit it. Explicit execution budgets remain available through CLI/Python start.')
         if action not in allowed or set(args) - allowed[action]:
             raise ValueError('Unsupported action or model-supplied host field')
+        if action == 'settle_lost_runner' and (type(args.get('expected_turn')) is not int or args['expected_turn'] < 1):
+            raise ValueError('settle_lost_runner requires observed expected_turn')
         if action == 'recovery_status' and (not isinstance(args.get('task_id'), str) or not args['task_id'].strip()):
             raise ValueError('recovery_status requires exact task_id')
         if 'question_ids' in args and not isinstance(args['question_ids'], list):
@@ -153,7 +158,7 @@ class HostBridge(Collaboration):
             return {'events': self.public(result)}
         if action == 'wait':
             return self.public(result)
-        if action == 'recovery_status':
+        if action in {'recovery_status', 'settle_lost_runner'}:
             return result
         pub = self.public(result)
         pub['owned_by_bound_host'] = bool(

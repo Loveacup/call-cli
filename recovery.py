@@ -1,5 +1,9 @@
 """Credential-free recovery coordinates and honest host responsibility hints."""
+import hashlib
 import os
+import re
+import shutil
+import subprocess
 
 _ALLOWED_AGENTS = frozenset({'omp', 'codex', 'pi', 'agy'})
 _ALLOWED_BUSINESS_STATES = frozenset({
@@ -15,8 +19,24 @@ _ALLOWED_RECEIPT_STATES = frozenset({
 _ALLOWED_RECEIPT_OPERATIONS = frozenset({
     'release-only', 'release_only', 'explicit-abandonment', 'unlaunched-queue-retirement',
     'preprompt-failure', 'native-recovery', 'close', 'reconcile',
-    'probe', 'resolve',
+    'probe', 'resolve', 'settle-lost-runner', 'settle_lost_runner',
 })
+_ALLOWED_RUNNER_LOSS_REASONS = frozenset({
+    'pid_not_found', 'pid_zombie', 'pid_reused',
+})
+_ALLOWED_SETTLE_OPERATIONS = frozenset({'settle_lost_runner', 'settle-lost-runner'})
+_ALLOWED_SETTLE_STATES = frozenset({'unknown'})
+_ALLOWED_SETTLE_PHASES = frozenset({'hold'})
+_ALLOWED_SETTLE_STAGES = frozenset({'runner'})
+_ALLOWED_PRIOR_STATES = frozenset({'running', 'cancelling'})
+_PS_ROW_RE = re.compile(
+    r'^\s*(\d+)\s+(\S+)\s+'
+    r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+'
+    r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+'
+    r'\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})'
+    r'(?:\s+(.*))?$'
+)
+_SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 _ALLOWED_AGY_MODES = frozenset({'single', 'swarm', 'teamwork', 'dynamic'})
 _ALLOWED_NATIVE_PHASES = frozenset({
     'initializing', 'foreground', 'background_pending',
@@ -130,6 +150,47 @@ def resource_recovery_projection(task, receipt):
     }
 
 
+def sanitized_lost_runner_receipt(receipt):
+    """Return strictly closed-set Step 1 lost-runner settlement receipt."""
+    receipt = receipt if isinstance(receipt, dict) else {}
+    operation = _enum_or_default(receipt.get('operation'), _ALLOWED_SETTLE_OPERATIONS, 'settle_lost_runner')
+    if operation == 'settle-lost-runner':
+        operation = 'settle_lost_runner'
+    raw_turn_fenced = receipt.get('turn_fenced')
+    turn_fenced = raw_turn_fenced if (type(raw_turn_fenced) is int and raw_turn_fenced >= 1) else None
+    raw_prior = receipt.get('prior_state') if 'prior_state' in receipt else receipt.get('previous_state')
+    ext_attempted = receipt.get('external_close_attempted')
+    all_stopped = receipt.get('all_descendants_proven_stopped')
+    detached_proven = receipt.get('arbitraryDetachedDescendantsProven')
+    return {
+        'operation': operation,
+        'state': _enum_or_default(receipt.get('state'), _ALLOWED_SETTLE_STATES, 'unknown'),
+        'phase': _enum_or_default(receipt.get('phase'), _ALLOWED_SETTLE_PHASES, 'hold'),
+        'stage': _enum_or_default(receipt.get('stage'), _ALLOWED_SETTLE_STAGES, 'runner'),
+        'reason_code': _enum_or_default(receipt.get('reason_code'), _ALLOWED_RUNNER_LOSS_REASONS, 'unknown'),
+        'turn_fenced': turn_fenced,
+        'prior_state': _enum_or_default(raw_prior, _ALLOWED_PRIOR_STATES, 'unknown'),
+        'business_state': _enum_or_default(receipt.get('business_state'), _ALLOWED_BUSINESS_STATES, 'unknown'),
+        'resource_state': _enum_or_default(receipt.get('resource_state'), _ALLOWED_RESOURCE_STATES, 'unknown'),
+        'external_close_attempted': ext_attempted if type(ext_attempted) is bool else False,
+        'all_descendants_proven_stopped': all_stopped if type(all_stopped) is bool else False,
+        'arbitraryDetachedDescendantsProven': detached_proven if type(detached_proven) is bool else False,
+    }
+
+
+def lost_runner_settlement_projection(task, receipt, release_receipt=None, *, task_id=None):
+    """Return ONLY closed-set resource status and sanitized settlement receipt."""
+    projected_task = (
+        dict(task, id=task_id)
+        if isinstance(task, dict) and isinstance(task_id, str)
+        else task
+    )
+    return {
+        'resource_recovery': resource_recovery_projection(projected_task, release_receipt),
+        'receipt': sanitized_lost_runner_receipt(receipt),
+    }
+
+
 def _safe_history_diagnostic(raw):
     if not isinstance(raw, dict):
         return None
@@ -219,19 +280,139 @@ def diagnostic_projection(task):
     }
 
 
+def _read_ps_row(pid):
+    """Inspect a single PID via LC_ALL=C TZ=UTC ps -ww without storing raw paths."""
+    if type(pid) is not int or pid < 1:
+        return 'error', None
+    ps_bin = shutil.which('ps') or '/bin/ps'
+    env = dict(os.environ, LC_ALL='C', TZ='UTC')
+    try:
+        result = subprocess.run(
+            [ps_bin, '-ww', '-p', str(pid), '-o', 'pid=,stat=,lstart=,args='],
+            capture_output=True, text=True, timeout=5, env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 'error', None
+    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+        return 'not_found', None
+    if result.returncode != 0:
+        return 'error', None
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    if len(lines) != 1:
+        return 'error', None
+    match = _PS_ROW_RE.match(lines[0])
+    if not match or int(match.group(1)) != pid:
+        return 'error', None
+    stat = match.group(2)
+    started_at = ' '.join(match.group(3).split())
+    args = (match.group(4) or '').strip()
+    return 'ok', {
+        'pid': pid,
+        'stat': stat,
+        'started_at': started_at,
+        'command_sha256': hashlib.sha256(args.encode('utf-8')).hexdigest(),
+        'has_args': bool(args),
+    }
+
+
+def capture_runner_identity(pid=None, *, turn=None, launch_id=None, epoch=None):
+    """Capture a path-free runner process fingerprint for PID-reuse detection."""
+    target_pid = os.getpid() if pid is None else pid
+    if type(target_pid) is not int or target_pid < 1:
+        return None
+    status, info = _read_ps_row(target_pid)
+    if status != 'ok' or not info['has_args'] or info['stat'].startswith('Z'):
+        return None
+    return {
+        'pid': target_pid,
+        'started_at': info['started_at'],
+        'command_sha256': info['command_sha256'],
+        'turn': turn,
+        'launch_id': launch_id,
+        'epoch': epoch,
+    }
+
+
+def _kill_probe(pid):
+    """Probe PID via stdlib os.kill(pid, 0) while preserving patchability."""
+    try:
+        os.kill(pid, 0)
+        return 'alive'
+    except ProcessLookupError:
+        return 'esrch'
+    except PermissionError:
+        return 'eperm'
+    except (OSError, TypeError, ValueError, OverflowError):
+        return 'error'
+
+
+def inspect_runner_liveness(task):
+    """Determine conservatively whether a recorded runner_pid is proven dead."""
+    task = task if isinstance(task, dict) else {}
+    pid = task.get('runner_pid')
+    if pid is None or (type(pid) is int and pid == 0):
+        return {'proven_dead': False, 'inactive': True, 'reason_code': 'missing_pid', 'check': 'no_runner_pid', 'pid': pid}
+    if type(pid) is not int or pid < 1:
+        return {'proven_dead': False, 'inactive': False, 'reason_code': 'invalid_pid', 'check': 'invalid_pid', 'pid': None}
+
+    ident = task.get('runner_identity')
+    valid_ident = (
+        isinstance(ident, dict)
+        and type(ident.get('pid')) is int and ident['pid'] == pid
+        and isinstance(ident.get('started_at'), str) and bool(ident['started_at'].strip())
+        and isinstance(ident.get('command_sha256'), str)
+        and bool(_SHA256_RE.fullmatch(ident['command_sha256']))
+        and (ident.get('turn') is None or ident.get('turn') == task.get('turn'))
+        and (ident.get('launch_id') is None or ident.get('launch_id') == task.get('launch_id'))
+        and (ident.get('epoch') is None or ident.get('epoch') == task.get('control_epoch', 1))
+    )
+
+    if valid_ident:
+        status, info = _read_ps_row(pid)
+        if status == 'not_found':
+            probe = _kill_probe(pid)
+            if probe == 'esrch':
+                return {'proven_dead': True, 'inactive': True, 'reason_code': 'pid_not_found', 'check': 'os_kill_esrch', 'pid': pid}
+            if probe == 'eperm':
+                return {'proven_dead': False, 'inactive': False, 'reason_code': 'permission_denied', 'check': 'os_kill_eperm', 'pid': pid}
+            return {'proven_dead': False, 'inactive': False, 'reason_code': 'unverifiable_ps', 'check': 'ps_kill_mismatch', 'pid': pid}
+        if status != 'ok':
+            return {'proven_dead': False, 'inactive': False, 'reason_code': 'unverifiable_ps', 'check': 'ps_error', 'pid': pid}
+        if info['stat'].startswith('Z'):
+            probe = _kill_probe(pid)
+            if probe == 'eperm':
+                return {'proven_dead': False, 'inactive': False, 'reason_code': 'permission_denied', 'check': 'os_kill_eperm', 'pid': pid}
+            if probe == 'esrch':
+                return {'proven_dead': True, 'inactive': True, 'reason_code': 'pid_not_found', 'check': 'os_kill_esrch', 'pid': pid}
+            if probe == 'alive':
+                return {'proven_dead': True, 'inactive': True, 'reason_code': 'pid_zombie', 'check': 'ps_stat_zombie', 'pid': pid}
+            return {'proven_dead': False, 'inactive': False, 'reason_code': 'unverifiable_pid', 'check': 'os_kill_error', 'pid': pid}
+        if not info['has_args']:
+            return {'proven_dead': False, 'inactive': False, 'reason_code': 'unverifiable_ps', 'check': 'ps_missing_args', 'pid': pid}
+        if info['started_at'] != ident['started_at'] or info['command_sha256'] != ident['command_sha256']:
+            # Do not signal a reused PID; mismatch alone proves the original runner died.
+            return {'proven_dead': True, 'inactive': True, 'reason_code': 'pid_reused', 'check': 'ps_identity_mismatch', 'pid': pid}
+        return {'proven_dead': False, 'inactive': False, 'reason_code': 'runner_alive', 'check': 'ps_identity_match', 'pid': pid}
+
+    probe = _kill_probe(pid)
+    if probe == 'esrch':
+        return {'proven_dead': True, 'inactive': True, 'reason_code': 'pid_not_found', 'check': 'os_kill_esrch', 'pid': pid}
+    if probe == 'eperm':
+        return {'proven_dead': False, 'inactive': False, 'reason_code': 'permission_denied', 'check': 'os_kill_eperm', 'pid': pid}
+    if probe != 'alive':
+        return {'proven_dead': False, 'inactive': False, 'reason_code': 'unverifiable_pid', 'check': 'os_kill_error', 'pid': pid}
+    status, info = _read_ps_row(pid)
+    if status == 'ok' and info['stat'].startswith('Z'):
+        return {'proven_dead': True, 'inactive': True, 'reason_code': 'pid_zombie', 'check': 'ps_stat_zombie', 'pid': pid}
+    reason = 'unverifiable_ps' if status != 'ok' else 'live_unverified'
+    return {'proven_dead': False, 'inactive': False, 'reason_code': reason, 'check': 'ps_live_or_unverified', 'pid': pid}
+
+
 def _runner_inactive(task):
     pid = task.get('runner_pid')
     if pid is None or (type(pid) is int and pid == 0):
         return True
-    if type(pid) is not int or pid < 1:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    except (OSError, TypeError, ValueError, OverflowError):
-        pass
-    return False
+    return bool(inspect_runner_liveness(task).get('proven_dead'))
 
 
 def public_close_receipt(receipt):
@@ -241,7 +422,8 @@ def public_close_receipt(receipt):
 
 
 def _is_settled_missing_final(task):
-    if task.get('state') != 'unknown' or task.get('backend') == 'oar' or not _runner_inactive(task):
+    if (task.get('state') != 'unknown' or task.get('backend') == 'oar'
+            or task.get('runner_loss') or not _runner_inactive(task)):
         return False
     ts = task.get('turn_settlement')
     req = task.get('backend_request_id')
@@ -261,8 +443,17 @@ def _is_settled_missing_final(task):
     return True
 
 
-def recovery_card(task, db_path=None, seq=0, host=None):
+def recovery_card(task, db_path=None, seq=0, host=None, *, check_liveness=True):
     surface = task.get('initiating_surface', host or 'unknown')
+    released = task.get('resource_state') == 'released'
+    can_settle_lost = False
+    if (check_liveness and not released and not task.get('release_epoch')
+            and task.get('state') in {'running', 'cancelling'}
+            and type(task.get('runner_pid')) is int and task['runner_pid'] >= 1):
+        try:
+            can_settle_lost = bool(_runner_inactive(task))
+        except Exception:
+            can_settle_lost = False
     exact_reconcile = (task['state'] == 'unknown' and task['device'] == 'local'
                        and bool(task.get('acpx_record_id'))
                        and task.get('agy_swarm') != 'native'
@@ -288,13 +479,19 @@ def recovery_card(task, db_path=None, seq=0, host=None):
             action = 'reconcile' if host=='hermes-native' else 'close (receipt-only)'
             next_action = ('retain native worker HOLD; '+action+' validates an existing owner cleanup receipt only; '
                 'no new owner, load or repeated close; missing receipt requires authorized native evidence, not ACPX')
+    elif task.get('state') in {'running', 'cancelling'} and can_settle_lost:
+        next_action = ('runner process proven inactive/reused while active; run settle_lost_runner(task_id, expected_turn) '
+                       'to fence this turn into unknown/HOLD (retaining write lock), then use release_only(task_id, expected_turn) '
+                       '(or abandon=true where strict close is unavailable); no automatic replay')
     else:
         next_action = 'inspect exact task before explicit control'
-    released = task.get('resource_state') == 'released'
     if released:
         next_action = 'Resource ownership released; business outcome unchanged; do not replay the fenced task'
         exact_reconcile = False
     elif task['state'] == 'unknown' and not settled_missing_final:
+        if isinstance(task.get('runner_loss'), dict):
+            loss_reason = _enum_or_default(task['runner_loss'].get('reason_code'), _ALLOWED_RUNNER_LOSS_REASONS, 'unknown')
+            next_action += f'; runner loss settled (reason={loss_reason}, all_descendants_proven_stopped=false)'
         next_action += ('; current authorized callers can use release_only(task_id, expected_turn) for strict close and readback where supported; '
                         'if unavailable or still HOLD, explicitly accept risk with release_only(task_id, expected_turn, abandon=true); '
                         'native/detached work may still be active; no stop or success claim')
@@ -308,4 +505,8 @@ def recovery_card(task, db_path=None, seq=0, host=None):
             notification_return='configured' if surface == 'hermes-native' else 'unverified',
             exit_interception='uncovered', successor_takeover='uncovered',
             handoff_verified=False, note='No verified exit interception or successor handoff; current controller must retain this card'),
-        capabilities=dict(exact_record_reconcile=exact_reconcile, release_only=task['state']=='unknown' and not released), next_action=next_action)
+        capabilities=dict(
+            exact_record_reconcile=exact_reconcile,
+            release_only=task['state']=='unknown' and not released,
+            settle_lost_runner=can_settle_lost,
+        ), next_action=next_action)
