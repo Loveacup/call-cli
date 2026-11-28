@@ -9,12 +9,14 @@ import hashlib
 import unicodedata
 
 try:
-    from .events import EventDecoder, safe_tool_id, safe_tool_name, safe_tool_kind
+    from .events import (EventDecoder, SESSION_UPDATE_KINDS, TOOL_STATUSES,
+                         safe_tool_id, safe_tool_kind, safe_tool_name)
     from .transport import command, protocol_prompt
     from .skills import stage, guidance
     from .updates import device_lock
 except ImportError:
-    from events import EventDecoder, safe_tool_id, safe_tool_name, safe_tool_kind
+    from events import (EventDecoder, SESSION_UPDATE_KINDS, TOOL_STATUSES,
+                        safe_tool_id, safe_tool_kind, safe_tool_name)
     from transport import command, protocol_prompt
     from skills import stage, guidance
     from updates import device_lock
@@ -920,18 +922,17 @@ def snapshot_tolerant(updates):
     return result
 
 
-_KNOWN_HISTORY_UPDATES = {'user_message_chunk', 'agent_message_chunk', 'tool_call'}
-_KNOWN_TOOL_STATUSES = {'pending', 'in_progress', 'completed', 'failed'}
+
 
 
 def _safe_slot_type(entry):
     kind = entry.get('sessionUpdate') if isinstance(entry, dict) else None
-    return kind if kind in _KNOWN_HISTORY_UPDATES else None
+    return kind if kind in SESSION_UPDATE_KINDS else None
 
 
 def _safe_tool_status(entry):
     status = entry.get('status') if isinstance(entry, dict) else None
-    return status if isinstance(status, str) and status in _KNOWN_TOOL_STATUSES else None
+    return status if isinstance(status, str) and status in TOOL_STATUSES else None
 
 
 def _entry_text(entry):
@@ -2647,7 +2648,7 @@ def run_native(store, task, emit, policy):
                 live_wire_answers_by_seq.setdefault(seq, []).append(stripped)
             def _note_tool_status(tid, status, seq, *, usable_count_override=None):
                 nonlocal unrecovered_live_tool_failure, failure_hwm
-                if status not in _KNOWN_TOOL_STATUSES:
+                if status not in TOOL_STATUSES:
                     return
                 key = tid or f'_anon_{len(tool_last_status)}'
                 prev = tool_last_status.get(key)

@@ -5,6 +5,11 @@ import re
 import shutil
 import subprocess
 
+try:
+    from .events import SESSION_UPDATE_KINDS, TOOL_STATUSES
+except ImportError:
+    from events import SESSION_UPDATE_KINDS, TOOL_STATUSES
+
 _ALLOWED_AGENTS = frozenset({'omp', 'codex', 'pi', 'agy'})
 _ALLOWED_BUSINESS_STATES = frozenset({
     'queued', 'running', 'waiting_reply', 'cancelling',
@@ -76,12 +81,6 @@ _ALLOWED_CALL_SITES = frozenset({
     'history_sections', 'resumed_boundary', 'drain_reconcile',
     'resumed_live_tool_reconcile', 'response_floor_replay', 'load',
     'dynamic_load', 'dynamic_replay', 'dynamic_drain_reconcile',
-})
-_ALLOWED_SLOT_TYPES = frozenset({
-    'agent_message_chunk', 'user_message_chunk', 'tool_call',
-})
-_ALLOWED_TOOL_STATUSES = frozenset({
-    'pending', 'in_progress', 'completed', 'failed',
 })
 _HISTORY_DIAG_INT_KEYS = (
     'turn', 'interaction_seq', 'index', 'previous_len', 'current_len',
@@ -209,10 +208,10 @@ def _safe_history_diagnostic(raw):
             hd[key] = val if type(val) is bool else None
     for key in _HISTORY_DIAG_SLOT_KEYS:
         if key in raw:
-            hd[key] = _enum_or_default(raw[key], _ALLOWED_SLOT_TYPES, 'other', allow_none=True)
+            hd[key] = _enum_or_default(raw[key], SESSION_UPDATE_KINDS, 'other', allow_none=True)
     for key in _HISTORY_DIAG_STATUS_KEYS:
         if key in raw:
-            hd[key] = _enum_or_default(raw[key], _ALLOWED_TOOL_STATUSES, 'other', allow_none=True)
+            hd[key] = _enum_or_default(raw[key], TOOL_STATUSES, 'other', allow_none=True)
     return hd
 
 

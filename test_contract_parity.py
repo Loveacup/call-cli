@@ -146,3 +146,17 @@ class SharedStateSetTests(unittest.TestCase):
         for name in ('collab.py', 'omp_bridge.py', 'native_continuity.py', 'bridge.py'):
             expected = 1 if name == 'bridge.py' else 0
             self.assertEqual(_read(name).count(literal), expected, f'{name} redeclares the active state set')
+
+
+class ProtocolValueSetTests(unittest.TestCase):
+    """ACP protocol value sets are declared once in events.py and imported."""
+
+    def test_protocol_value_sets_have_one_declaration(self):
+        from events import SESSION_UPDATE_KINDS, TOOL_STATUSES
+        self.assertEqual(SESSION_UPDATE_KINDS, frozenset({'user_message_chunk', 'agent_message_chunk', 'tool_call'}))
+        self.assertEqual(TOOL_STATUSES, frozenset({'pending', 'in_progress', 'completed', 'failed'}))
+        for name in ('recovery.py', 'agy_native.py', 'agy_dynamic.py', 'bridge.py', 'collab.py', 'omp_bridge.py'):
+            text = _read(name)
+            self.assertNotIn("'in_progress', 'completed', 'failed'", text, f'{name} redeclares TOOL_STATUSES')
+            self.assertNotIn('_KNOWN_TOOL_STATUSES', text, f'{name} keeps a private tool-status alias')
+            self.assertNotIn('_ALLOWED_TOOL_STATUSES', text, f'{name} keeps a private tool-status alias')

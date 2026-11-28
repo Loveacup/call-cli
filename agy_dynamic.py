@@ -7,13 +7,13 @@ import uuid
 try:
     from .agy_native import (
         ProtocolError, snapshot, snapshot_tolerant, additions, first_replay, pending_question,
-        _DEGRADABLE_HISTORY_REASONS, _KNOWN_TOOL_STATUSES, _TOOL_STATUS_RANK, _agent_chunks,
+        _DEGRADABLE_HISTORY_REASONS, _TOOL_STATUS_RANK, _agent_chunks,
         _check_degraded_drained_tools, _collect_reconcile_tools, _extract_post_dialogue_entries,
         _has_attributed_load_fatal, _has_completed_fatal_line, _iter_retry_streams, _iter_salvage_slices,
         _prior_turn_tool_ids, _reconcile_drained, _retry_pipe_tool_ids, _safe_tool_status,
         _salvage_wire_signals, _slice_after_prompt_boundary, _updates_have_fatal,
     )
-    from .events import EventDecoder, ReviewTracker, safe_tool_id
+    from .events import EventDecoder, ReviewTracker, TOOL_STATUSES, safe_tool_id
     from .transport import protocol_prompt
     from .skills import guidance
     from .backends import TurnResult
@@ -25,13 +25,13 @@ try:
 except ImportError:
     from agy_native import (
         ProtocolError, snapshot, snapshot_tolerant, additions, first_replay, pending_question,
-        _DEGRADABLE_HISTORY_REASONS, _KNOWN_TOOL_STATUSES, _TOOL_STATUS_RANK, _agent_chunks,
+        _DEGRADABLE_HISTORY_REASONS, _TOOL_STATUS_RANK, _agent_chunks,
         _check_degraded_drained_tools, _collect_reconcile_tools, _extract_post_dialogue_entries,
         _has_attributed_load_fatal, _has_completed_fatal_line, _iter_retry_streams, _iter_salvage_slices,
         _prior_turn_tool_ids, _reconcile_drained, _retry_pipe_tool_ids, _safe_tool_status,
         _salvage_wire_signals, _slice_after_prompt_boundary, _updates_have_fatal,
     )
-    from events import EventDecoder, ReviewTracker, safe_tool_id
+    from events import EventDecoder, ReviewTracker, TOOL_STATUSES, safe_tool_id
     from transport import protocol_prompt
     from skills import guidance
     from backends import TurnResult
@@ -179,7 +179,7 @@ def run_dynamic(store, task, owner, emit, policy, binding, token, baseline, unlo
 
     def _note_tool_status(tid, status, title, seq, *, usable_count_override=None):
         nonlocal unrecovered_parent_tool_failure, failure_hwm
-        if title == 'run_workflow' or status not in _KNOWN_TOOL_STATUSES:
+        if title == 'run_workflow' or status not in TOOL_STATUSES:
             return
         key = tid or f'_anon_{len(tool_last_status)}'
         prev = tool_last_status.get(key)
@@ -497,7 +497,7 @@ def run_dynamic(store, task, owner, emit, policy, binding, token, baseline, unlo
                         if is_live_slice:
                             prev_st = tool_last_status.get(tid) if tid else None
                             next_st = _safe_tool_status(s_entry)
-                            if next_st in _KNOWN_TOOL_STATUSES and next_st != prev_st and s_entry.get('title') != 'run_workflow':
+                            if next_st in TOOL_STATUSES and next_st != prev_st and s_entry.get('title') != 'run_workflow':
                                 review_tracker.record_event('tool', f"{tid or 'tool'} {next_st}", time.monotonic())
                         if is_live_slice or s_seq == interaction:
                             _note_tool_status(tid, _safe_tool_status(s_entry), s_entry.get('title'), s_seq)

@@ -2,6 +2,10 @@
 import re
 
 QUIET_REVIEW_SECONDS = 600
+# Values the ACP session/update protocol defines today. Event decoding, redaction and
+# history replay all validate against these sets, so a new upstream value is added once.
+SESSION_UPDATE_KINDS = frozenset({'user_message_chunk', 'agent_message_chunk', 'tool_call'})
+TOOL_STATUSES = frozenset({'pending', 'in_progress', 'completed', 'failed'})
 ROUTINE_DIAGNOSTIC_REASONS = frozenset({
     'record_observed',
     'submission_attempted',
@@ -138,7 +142,7 @@ class EventDecoder:
                 details['name'] = name
             if category:
                 details['kind'] = category
-            status = update.get('status') if update.get('status') in {'pending', 'in_progress', 'completed', 'failed'} else ''
+            status = update.get('status') if update.get('status') in TOOL_STATUSES else ''
             summary = ' '.join(filter(None, [tool_id, details.get('name'), details.get('kind'), status]))
             if not summary or (tool_id and self.tool_summaries.get(tool_id) == summary):
                 return out
