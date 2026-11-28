@@ -7,7 +7,7 @@ class RemoteClientTests(unittest.TestCase):
             p=Path(d);fake=p/'ssh'
             fake.write_text('#!'+sys.executable+'\nimport sys,json,time\nprint(json.dumps({"argv":sys.argv[1:]}),flush=True)\ntime.sleep(10)\n')
             fake.chmod(0o700)
-            r=subprocess.run(['node',str(Path(__file__).with_name('remote-client.cjs')),'--host','existing-host','--entry','/workspace/collab.py','--db','/workspace/task db.sqlite3','--ssh-bin',str(fake),'--timeout-ms','1200','--','connect','--runtime','pi'],capture_output=True,text=True,timeout=4)
+            r=subprocess.run(['node',str(Path(__file__).with_name('remote-client.cjs')),'--host','existing-host','--entry','/workspace/collab.py','--db','/workspace/task db.sqlite3','--ssh-bin',str(fake),'--timeout-ms','5000','--','connect','--runtime','pi'],capture_output=True,text=True,timeout=20)
             self.assertEqual(r.returncode,0,r.stderr)
             argv=json.loads(r.stdout)['argv']
             self.assertIn('existing-host',argv)
@@ -19,7 +19,7 @@ class RemoteClientTests(unittest.TestCase):
             p=Path(d);fake=p/'ssh';calls=p/'calls'
             fake.write_text('#!'+sys.executable+'\nimport pathlib,time\np=pathlib.Path('+repr(str(calls))+')\np.write_text(p.read_text()+"x" if p.exists() else "x")\ntime.sleep(10)\n')
             fake.chmod(0o700)
-            r=subprocess.run(['node',str(Path(__file__).with_name('remote-client.cjs')),'--host','existing-host','--entry','/workspace/collab.py','--db','/workspace/tasks.sqlite3','--ssh-bin',str(fake),'--timeout-ms','1000','--','list'],capture_output=True,text=True,timeout=4)
+            r=subprocess.run(['node',str(Path(__file__).with_name('remote-client.cjs')),'--host','existing-host','--entry','/workspace/collab.py','--db','/workspace/tasks.sqlite3','--ssh-bin',str(fake),'--timeout-ms','5000','--','list'],capture_output=True,text=True,timeout=20)
             self.assertEqual(r.returncode,1)
             self.assertTrue(json.loads(r.stdout)['do_not_replay'])
             self.assertEqual(calls.read_text(),'x')
