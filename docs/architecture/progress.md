@@ -146,10 +146,14 @@
 - `e62d429` `TOOL_STATUSES` / `SESSION_UPDATE_KINDS` 收口到 `events.py`，并把 `agy_dynamic` 对 `agy_native._KNOWN_TOOL_STATUSES` 的私有导入迁走
 - `b3549a4` `TOOL_KINDS` 单一来源（`events.safe_tool_kind` 与 `recovery` 脱敏白名单）
 - `9626579` `SUBSTANTIVE_EVENT_KINDS` 单一来源（`agy_native` 提取与 `agy_dynamic` 信号跟踪）
+- `32012e2` `UNDELIVERED_PERMISSION_STATES` 单一来源（`bridge` 两处准入判据与 `release` 释放改写）
+- `1c08084` 传输探针预算修复，消除 `test_remote_client` 的高频假失败（详见 `S07` 条目）
 
 当前实测：全量 Python `Ran 698 tests in 859.354s, OK (skipped=18)`；Node `124 tests, 122 pass, 2 skip, 0 fail`。
 
-尚未收敛的重复字面量候选（本轮已扫描、未改）：终态集合 `{'cancelled','completed','waiting_reply'}` 6 处、命令状态 `{'decided','pending','send_started'}` 3 处、终结动作 `{'close','reconcile','release_only'}` 2 处、执行模式 `{'dynamic','single','swarm','teamwork'}` 2 处。这些需逐处核对语义后再决定，不按成员相同直接合并。
+尚未收敛的重复字面量候选（本轮已扫描、未改）：终态集合 `{'cancelled','completed','waiting_reply'}` 6 处、终结动作 `{'close','reconcile','release_only'}` 2 处、执行模式 `{'dynamic','single','swarm','teamwork'}` 2 处。这些需逐处核对语义后再决定，不按成员相同直接合并。
+
+`bridge.py` 中另有两处的成员与 `UNDELIVERED_PERMISSION_STATES` 相近，但语义更宽，**有意不合并**：`native_input_seal` 用的 `{'pending','decided','send_started','unknown'}` 表达的是“尚未终结”（`unknown` 已送出但结果未知，仍需阻断封印）；`{'send_started':'decided','returned':'send_started'}` 是状态转移表，不是集合。
 
 已确认**不可**与 `SUBSTANTIVE_EVENT_KINDS` 合并的一处：`agy_native.py` 历史去重分支用的是三元集合 `{'stage','skill','answer'}`（排除 `question`，因其有独立去重逻辑），成员与用途都不同。
 
