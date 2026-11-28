@@ -2,7 +2,7 @@
 
 本文件追踪 `architecture/ocs` 分支架构地图、ADR 与收敛待办池从 **Stage 1 (`v0.1` 可用初版)**、**Stage 2 (`v1.0` 完整全图)** 到 **`v1.1` 独立基线证据对账** 的交付状态、基线校验事实、运行态边界警示与独立 `ONS` 审查就绪清单。
 
-> **相关文档**：[ARCHITECTURE.md](../ARCHITECTURE.md) · [file-inventory.md](file-inventory.md) · [dependencies-and-flows.md](dependencies-and-flows.md) · [backlog.md](backlog.md) · [ROADMAP.md](../../ROADMAP.md) · [VERIFICATION.md](../../VERIFICATION.md)
+> **相关文档**：[ARCHITECTURE.md](../ARCHITECTURE.md) · [file-inventory.md](file-inventory.md) · [dependencies-and-flows.md](dependencies-and-flows.md) · [backlog.md](backlog.md) · [independent-reviews.md](independent-reviews.md) · [ROADMAP.md](../../ROADMAP.md) · [VERIFICATION.md](../../VERIFICATION.md)
 
 ---
 
@@ -60,7 +60,16 @@
      - **全量独立 Python 基线状态**：**仍在运行中（`在跑`，NOT claimed complete）**——独立干净 `HOME` 下的全量 Python `unittest discover` 尚在执行中，未产出最终通过/失败汇总，严禁宣称已完成或已全绿。
 - **`v1.1` 待办项**：
   - [x] 在 `backlog.md`（Section B 导言 / `S01` / `S02` / `S07` / `S08` / `S09` / Section C Pre-Integration Gate）与本文件（`Milestone v1.1`）完成 `python-imports.json`、`checkout-inventory.json` 与干净 `HOME` 基线状态对齐 — 由 `@delta-backlog` 完成
-  - [ ] `@delta-verifier` 审计 5 份 `v1.1` 更新文档并本地提交 Commit 3（`architecture/ocs`）
+  - [x] `@delta-verifier` 审计 5 份 `v1.1` 更新文档并本地提交 Commit 3（`architecture/ocs`，已于 `Commit 3: 1d3b4dd` / `1d3b4dd8e614516923cfca805257bcc76062ae53` 本地提交：`5 files changed, 129 insertions(+), 37 deletions(-)`）
+
+### Round 1 独立复审（首批，可与 `ONS` 合并审阅）
+
+- **复审台账**：[independent-reviews.md](independent-reviews.md)（包含第 1 节 `9d3050d` 完整复审与第 2 节固定 `ONS` 提交预留槽位，供首批合并审阅）。
+- **候选提交 `9d3050d718b56da03b700510a75a27beab1e5842`（`architecture/test-isolation`，父基线 `b4bcca2`，标题 `test: isolate shared prompt fixtures from the host profile`）** -> **通过（PASS，零阻断）**：
+  - 仅改动 `test_shared_prompt.cjs` 第 `185`、`485` 行（`os.homedir()/.hermes/cache/scratch/...` -> `os.tmpdir()`），两处测试均显式传入隔离 `home`/`cwd` 至 `shared-prompt.cjs:readAcpxConfigs` 且紧接 `try ... finally { fs.rmSync(root, {recursive: true, force: true}); }`；
+  - 独立空 `HOME`（无 `.hermes`）+ 空 `TMPDIR` 沙盒实测 `node --test`：**`25/25 pass, 0 fail, 0 skip`**（exit `0`），`EMPTY_HOME_ENTRIES=0`、`ISOLATED_TMP_ENTRIES=0`；
+  - **合入状态明确标注**：`9d3050d` 当前**尚未合入** `architecture/ocs`（仅作独立复审PASS记录）；其余 4 份 Python 测试文件（`test_runner.py:34`、`test_updates.py:62`、`test_native_shared.py:14,60,129,160,245,308`、`test_native_skills.py:20,23`）继续归属 `S01`/`S07` 非阻断残余范围。
+- **外部全量 Python 干净 `HOME` 基线状态保持**：独立全量 Python `unittest discover` 基线**仍在运行中（`在跑`，NOT claimed complete）**，严禁因 `9d3050d` Node 隔离通过而外推全量 Python 基线已完成或已全绿。
 
 ### Commit 1 (`v0.1`) 与基线测试实测记录（Stage 2 已回填 `#13` 实测结果）
 
@@ -102,4 +111,4 @@
 - [x] **重复实现 vs 语义保真隔离**：将可归一的重复实现（3 处 `public` 投影、跨语言过滤表、4 处入口校验、SSH/Toolchain 拼装、`agy_native` 重复挽救）与必须保留的语义差异（`dialogue` vs `intervene`、`steer` vs `queue` vs `cancel+resume`、各类恢复/释放模式、Swarm vs Teamwork vs Dynamic）严格分列。
 - [x] **可执行切片与并行安全**：`S01`–`S10` 按 Low -> High 风险排序，均附齐 7 项必填属性与“源码 / 离线单测 / 合成或原生探针 / 宿主实装加载”四层分立验收标准，同 Wave 写面无重叠，兼容 `git_worktree.py` 与 `Store._check_writers`。
 - [x] **待决项显式挂起**：`D1`–`D6` 全部标记为 **`待确认`**，未越权替 PM/用户拍板（例如 `D1` `fs/*` cwd、`D2` OAR 收敛、`D3` V1 兼容期、`D5` 补丁退场、`D6` `SECURITY.md` 与 CI）。
-- [x] **Stage 2 (`v1.0`) 进展追踪与写面矩阵回填完成（Commit 2: `78ebdff`）及 `v1.1` 独立基线证据对账完成（`@delta-backlog`）**：已记录 Commit 1 (`176e044`) 与 Commit 2 (`78ebdff335c14ae754146f73e18cf304714bb089`) 实测状态，并完成 `python-imports.json`、`checkout-inventory.json` 与干净 `HOME` 基线状态回填；待 `@delta-verifier` 提交 Commit 3 后继续推进后续 `ONS` 审查或全量 Python 基线收口回填。
+- [x] **Stage 2 (`v1.0`) 进展追踪与写面矩阵回填完成（Commit 2: `78ebdff`）、`v1.1` 独立基线证据对账完成（Commit 3: `1d3b4dd`）及 Round 1 测试隔离复审入账**：已记录 Commit 1 (`176e044`)、Commit 2 (`78ebdff335c14ae754146f73e18cf304714bb089`) 与 Commit 3 (`1d3b4dd8e614516923cfca805257bcc76062ae53`) 实测状态，完成 `python-imports.json`、`checkout-inventory.json` 与干净 `HOME` 状态回填，并在 [independent-reviews.md](independent-reviews.md) 登记候选提交 `9d3050d`（未合入）独立复审 **PASS** 及固定 `ONS` 提交预留槽位；待后续固定 `ONS` 提交复审与外部全量 Python 基线（当前 `在跑`）完成后再做收口回填。

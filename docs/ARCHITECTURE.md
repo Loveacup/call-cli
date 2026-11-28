@@ -13,6 +13,7 @@
 | 依赖矩阵与端到端数据流 | 运行时导入耦合、环形导入、跨语言边界及 7 条端到端状态/事件流 | [architecture/dependencies-and-flows.md](architecture/dependencies-and-flows.md) |
 | 删留矩阵与演进切片池 | Deletion Test 去留表、风险排序波次切片 `S01`–`S10`（含 7 项必填字段）与待确认决策 `D1`–`D6` | [architecture/backlog.md](architecture/backlog.md) |
 | 进度与验证门禁 | `v0.1`/`v1.0` 里程碑、基线核验实测记录与 ONS 独立审查就绪清单 | [architecture/progress.md](architecture/progress.md) |
+| 独立复审台账 | Round 1 候选隔离提交（`9d3050d`）与预留固定 `ONS` 提交的独立复审结论及残余边界 | [independent-reviews.md](architecture/independent-reviews.md) |
 | 架构决策记录（ADR） | 5 项高成本/反直觉决策的上下文、备选权衡与下游后果 | [adr/README.md](adr/README.md) |
 | 上下游正本与指南 | 行为规范正本、当前目标、离线/实测记录与使用手册 | [core-requirements.md](../skill/references/core-requirements.md) · [VERIFICATION.md](../VERIFICATION.md) · [ROADMAP.md](../ROADMAP.md) · [integrations.md](integrations.md) · [usage.md](usage.md) · [configuration.md](configuration.md) |
 
@@ -261,7 +262,7 @@ flowchart LR
   - `compat/hermes-silence/run_tests.py`（归于第 3 分组 8 文件）为针对外部 Hermes 源码的独立隔离 `pytest` 验证脚本。
 - **已知测试陷阱、干净 `HOME` 前置条件与 CI 现状**：
   1. **`unittest` 子类继承重复计数**：`test_review_findings.py:8,26` 分别继承 `SwarmThinTests` 与 `RecoveryStatusTests`，导致 `unittest` runner 统计方法数被重复计数（`VERIFICATION.md:20` 已明确警示）。
-  2. **干净 `HOME` 下 `$HOME/.hermes/cache/scratch` 隐式目录前置条件**：[VERIFICATION.md:473](../VERIFICATION.md#L473) 明确要求先执行 `mkdir -p "$HOME/.hermes/cache/scratch"` 并传 `TMPDIR="$HOME/.hermes/cache/scratch"`，而 [CONTRIBUTING.md:16](../CONTRIBUTING.md#L16) 遗漏该前置步骤。源码中 `test_runner.py:34`、`test_updates.py:62`、`test_native_shared.py`（L14,60,129,160,245,308）、`test_native_skills.py`（L20,23）与 `test_shared_prompt.cjs:185,485` 均直接假定 `$HOME/.hermes/cache/scratch` 已存在；协调者在无预建该目录的洁净 `HOME` 下观察到 `test_shared_prompt.cjs` 失败 2 项及 Python 命中 `71` 次 `FileNotFoundError`，而在**预建 `.hermes/cache/scratch` 的洁净 `HOME` 下 Node 全套实测为 `121 pass / 0 fail / 2 skip`（共 `123` 项，exit `0`）**。待在 `S01` 对齐文档前提并在 `S07` 使测试自建目录或遵循 `TMPDIR`。
+  2. **干净 `HOME` 下 `$HOME/.hermes/cache/scratch` 隐式目录前置条件**：[VERIFICATION.md:473](../VERIFICATION.md#L473) 明确要求先执行 `mkdir -p "$HOME/.hermes/cache/scratch"` 并传 `TMPDIR="$HOME/.hermes/cache/scratch"`，而 [CONTRIBUTING.md:16](../CONTRIBUTING.md#L16) 遗漏该前置步骤。源码中 `test_runner.py:34`、`test_updates.py:62`、`test_native_shared.py`（L14,60,129,160,245,308）、`test_native_skills.py`（L20,23）与 `test_shared_prompt.cjs:185,485` 均直接假定 `$HOME/.hermes/cache/scratch` 已存在；协调者在无预建该目录的洁净 `HOME` 下观察到 `test_shared_prompt.cjs` 失败 2 项及 Python 命中 `71` 次 `FileNotFoundError`，而在**预建 `.hermes/cache/scratch` 的洁净 `HOME` 下 Node 全套实测为 `121 pass / 0 fail / 2 skip`（共 `123` 项，exit `0`）**。另记录独立分支 `architecture/test-isolation` 的候选提交 `9d3050d`（未合入 `b4bcca2`/`architecture/ocs`）已就 `test_shared_prompt.cjs` 两处位点通过独立干净 `HOME` 复审（见 [independent-reviews.md](architecture/independent-reviews.md)）。待在 `S01` 对齐文档前提并在 `S07` 使测试自建目录或遵循 `TMPDIR`。
   3. **无自动 CI 工作流**：仓内不存在 `.github/workflows`（`docs/publication-2026-11-18.md:25` 已确认，见待确认决策 `D6`）。
   4. **四层验证边界与本轮实测状态（含 Python 基线实态）**：源码/AST 门禁、离线合成传输单测、合成/原生子进程探针（如 `RUN_NATIVE_ACPX_TESTS=1` / `CALL_CLI_OAR_TEST_DIST`）、与真实宿主实装消费/投递分别报告，禁止混同（[VERIFICATION.md#current-acceptance-index](../VERIFICATION.md#current-acceptance-index)）；需明确记录：**独立全量 Python 基线（洁净 `HOME`）目前仍在运行中（`在跑`，尚未报告完成，严禁声称全量 Python 已通过）**，阶段性实测边界与未运行项见 [architecture/progress.md](architecture/progress.md)。
 
