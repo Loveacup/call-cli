@@ -141,8 +141,17 @@
 - `208dcc2` `request_scope` 成为等待上下文的唯一公共 seam，`omp_bridge` 不再导入 `collab` 私有 contextvar
 - `3d2a195` `READ_ONLY_ACTIONS` 单一来源，消除 `collab` / `omp_bridge` / `native_continuity` 三处字面量重复
 - `4e0ade8` 离线 CI 文件随集成分支携带（远端 `main` 已启用并实测通过）
+- `3d2a195` `READ_ONLY_ACTIONS` 单一来源，消除 `collab` / `omp_bridge` / `native_continuity` 三处字面量重复
+- `965978e` `ACTIVE_STATES` 单一来源，统一 wait 轮询与缺回执派发的活跃状态判据
+- `e62d429` `TOOL_STATUSES` / `SESSION_UPDATE_KINDS` 收口到 `events.py`，并把 `agy_dynamic` 对 `agy_native._KNOWN_TOOL_STATUSES` 的私有导入迁走
+- `b3549a4` `TOOL_KINDS` 单一来源（`events.safe_tool_kind` 与 `recovery` 脱敏白名单）
+- `9626579` `SUBSTANTIVE_EVENT_KINDS` 单一来源（`agy_native` 提取与 `agy_dynamic` 信号跟踪）
 
-当前实测：全量 Python `Ran 695 tests in 836.422s, OK (skipped=18)`；Node `124 tests, 122 pass, 2 skip, 0 fail`。
+当前实测：全量 Python `Ran 698 tests in 859.354s, OK (skipped=18)`；Node `124 tests, 122 pass, 2 skip, 0 fail`。
+
+尚未收敛的重复字面量候选（本轮已扫描、未改）：终态集合 `{'cancelled','completed','waiting_reply'}` 6 处、命令状态 `{'decided','pending','send_started'}` 3 处、终结动作 `{'close','reconcile','release_only'}` 2 处、执行模式 `{'dynamic','single','swarm','teamwork'}` 2 处。这些需逐处核对语义后再决定，不按成员相同直接合并。
+
+已确认**不可**与 `SUBSTANTIVE_EVENT_KINDS` 合并的一处：`agy_native.py` 历史去重分支用的是三元集合 `{'stage','skill','answer'}`（排除 `question`，因其有独立去重逻辑），成员与用途都不同。
 
 已评估但**不**合并的两处：
 
