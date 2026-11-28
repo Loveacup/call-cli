@@ -37,9 +37,12 @@ def safe_tool_id(value):
     return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.:-]{0,159}', value) else ''
 
 
+TOOL_KINDS = frozenset({
+    'read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other'})
+
+
 def safe_tool_kind(value):
-    return value if isinstance(value, str) and value in {
-        'read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other'} else ''
+    return value if isinstance(value, str) and value in TOOL_KINDS else ''
 
 class IncompleteQuestion(str):
     """Bounded public prefix whose full body was not retained."""

@@ -6,9 +6,9 @@ import shutil
 import subprocess
 
 try:
-    from .events import SESSION_UPDATE_KINDS, TOOL_STATUSES
+    from .events import SESSION_UPDATE_KINDS, TOOL_KINDS, TOOL_STATUSES
 except ImportError:
-    from events import SESSION_UPDATE_KINDS, TOOL_STATUSES
+    from events import SESSION_UPDATE_KINDS, TOOL_KINDS, TOOL_STATUSES
 
 _ALLOWED_AGENTS = frozenset({'omp', 'codex', 'pi', 'agy'})
 _ALLOWED_BUSINESS_STATES = frozenset({
@@ -57,10 +57,6 @@ _ALLOWED_INTERVENTION_STATUSES = frozenset({
 })
 _ALLOWED_RESPONSE_PENDING_REASONS = frozenset({
     'board_navigation_only', 'native_handoff_only',
-})
-_ALLOWED_TOOL_KINDS = frozenset({
-    'read', 'edit', 'delete', 'move', 'search',
-    'execute', 'think', 'fetch', 'switch_mode', 'other',
 })
 _ALLOWED_BLOCKER_REASONS = frozenset({
     'incomplete_question', 'history_ambiguous', 'unresolved_question',
@@ -228,7 +224,7 @@ def diagnostic_projection(task):
         raw_tools = obs.get('pending_tools')
         tools = [t for t in raw_tools if isinstance(t, dict)] if isinstance(raw_tools, list) else []
         tool_kinds = sorted({
-            _enum_or_default(t.get('kind'), _ALLOWED_TOOL_KINDS, 'other')
+            _enum_or_default(t.get('kind'), TOOL_KINDS, 'other')
             for t in tools
         })
         blockers = []
