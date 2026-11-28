@@ -1,6 +1,6 @@
 # Call CLI 架构分析与重设计进度追踪（OCS 分支）
 
-本文件追踪 `architecture/ocs` 分支架构地图、ADR 与收敛待办池从 **Stage 1 (`v0.1` 可用初版)**、**Stage 2 (`v1.0` 完整全图)**、**`v1.1` 独立基线证据对账** 到 **Round 1 独立复审与干净 `HOME` 680 测试基线对账（`v1.2`/`v1.3`）** 的交付状态、基线校验事实、运行态边界警示与独立 `ONS` 审查就绪清单。
+本文件追踪 `architecture/ocs` 分支架构地图、ADR 与收敛待办池从 **Stage 1 (`v0.1` 可用初版)**、**Stage 2 (`v1.0` 完整全图)**、**`v1.1` 独立基线证据对账** 到 **Round 1 独立复审与三层干净 `HOME` 基线对账（`v1.2`–`v1.4`）** 的交付状态、基线校验事实、运行态边界警示与独立 `ONS` 审查就绪清单。
 
 > **相关文档**：[ARCHITECTURE.md](../ARCHITECTURE.md) · [file-inventory.md](file-inventory.md) · [dependencies-and-flows.md](dependencies-and-flows.md) · [backlog.md](backlog.md) · [independent-reviews.md](independent-reviews.md) · [ROADMAP.md](../../ROADMAP.md) · [VERIFICATION.md](../../VERIFICATION.md)
 
@@ -20,7 +20,7 @@
 
 ---
 
-## 2. 里程碑追踪：`v0.1`、`v1.0`、`v1.1` 与 Round 1 独立复审 / 干净 `HOME` 基线对账（`v1.2`/`v1.3`）
+## 2. 里程碑追踪：`v0.1`、`v1.0`、`v1.1` 与 Round 1 独立复审 / 三层干净 `HOME` 基线对账（`v1.2`–`v1.4`）
 
 ### Milestone `v0.1`（Stage 1 — 可用初版，已提交 Commit 1: `176e044`）
 
@@ -62,22 +62,28 @@
   - [x] 在 `backlog.md`（Section B 导言 / `S01` / `S02` / `S07` / `S08` / `S09` / Section C Pre-Integration Gate）与本文件（`Milestone v1.1`）完成 `python-imports.json`、`checkout-inventory.json` 与干净 `HOME` 基线状态对齐 — 由 `@delta-backlog` 完成
   - [x] `@delta-verifier` 审计 5 份 `v1.1` 更新文档并本地提交 Commit 3（`architecture/ocs`，已于 `Commit 3: 1d3b4dd` / `1d3b4dd8e614516923cfca805257bcc76062ae53` 本地提交：`5 files changed, 129 insertions(+), 37 deletions(-)`）
 
-### Round 1 独立复审（`v1.2`/`v1.3`，首批测试隔离候选与 `ONS` 合并审阅）
+### Round 1 独立复审（`v1.2`–`v1.4`，首批测试隔离候选与 `ONS` 合并审阅）
 
-- **复审台账**：[independent-reviews.md](independent-reviews.md)（包含第 1 节 `9d3050d` 完整复审、第 2 节 `b26d3b3` 完整复审与第 3 节固定 `ONS` 提交预留槽位，供首批合并审阅）。
+- **复审台账**：[independent-reviews.md](independent-reviews.md)（包含第 1 节 `9d3050d` 完整复审、第 2 节 `b26d3b3` 完整复审与第 3 节 `ONS` Batch 1 候选 `b4bcca2..6843cd9` 完整复审，三者均未合入 `architecture/ocs`）。
 - **交付与入账状态**：
   - [x] `v1.2` / Commit 4（`b5ee271` / `b5ee271caf6fd1b9a0e65cb57a0017ef445572b4`）：完成 `9d3050d` 独立复审（**PASS**）入账并在 `architecture/ocs` 本地提交（`4 files changed, 119 insertions(+), 7 deletions(-)`）
-  - [x] `v1.3`（本轮文档对账完成，待 `@pybase-verifier` 只读复核并本地提交）：完成 `b26d3b3` 独立复审（**PASS**）与干净 `HOME`/`TMPDIR` 680 测试基线对账，仅保留固定 `ONS` 提交独立复审待办
+  - [x] `v1.3` / Commit 5（`8ec7023` / `8ec7023f78a2f164e00ee67c1b78a68a851ea58`）：完成 `b26d3b3` 独立复审（**PASS**）与干净 `HOME`/`TMPDIR` 680 测试基线对账并在 `architecture/ocs` 本地提交（`4 files changed, 108 insertions(+), 30 deletions(-)`）
+  - [x] `v1.4`（本轮文档对账完成，待 `@ons1-verifier` 只读复核）：完成 Round 1 Batch `1.3` `ONS` 候选 `b4bcca2..6843cd9`（含 `9f773f3` 与 `6843cd9`，未合入 `architecture/ocs`）独立复审（**PASS**）入账，严格保留三层干净 `HOME` 口径区隔且如实标注 `6843cd9` 候选 Python 全套`仍在跑`
 - **候选提交 `9d3050d718b56da03b700510a75a27beab1e5842`（`architecture/test-isolation`，父基线 `b4bcca2`，标题 `test: isolate shared prompt fixtures from the host profile`）** -> **通过（PASS，零阻断）**（已于 Commit 4 `b5ee271` 入账）：
   - 仅改动 `test_shared_prompt.cjs` 第 `185`、`485` 行（`os.homedir()/.hermes/cache/scratch/...` -> `os.tmpdir()`），两处测试均显式传入隔离 `home`/`cwd` 至 `shared-prompt.cjs:readAcpxConfigs` 且紧接 `try ... finally { fs.rmSync(root, {recursive: true, force: true}); }`；
   - 独立空 `HOME`（无 `.hermes`）+ 空 `TMPDIR` 沙盒实测 `node --test`：**`25/25 pass, 0 fail, 0 skip`**（exit `0`），`EMPTY_HOME_ENTRIES=0`、`ISOLATED_TMP_ENTRIES=0`；
   - **合入状态明确标注**：`9d3050d` 当前**尚未合入** `architecture/ocs`（仅作独立复审 PASS 记录）；4 份 Python 测试文件中，`test_runner.py:34` 与 `test_updates.py:62` 已由后续隔离提交 `b26d3b3`（见下）解决，其余 2 份 opt-in 原生测试（`test_native_shared.py:14,60,129,160,245,308`、`test_native_skills.py:20,23`）继续归属 `S07`（`VERIFICATION.md:473-474` 与 `CONTRIBUTING.md:16` 对齐归属 `S01`）。
-- **候选提交 `b26d3b3775abfb5381499d6fac96e008634303f9`（`b26d3b3`，`architecture/test-isolation`，父基线 `9d3050d`，标题 `test: remove host scratch dependency from offline Python fixtures`）** -> **通过（PASS，零阻断）**：
+- **候选提交 `b26d3b3775abfb5381499d6fac96e008634303f9`（`b26d3b3`，`architecture/test-isolation`，父基线 `9d3050d`，标题 `test: remove host scratch dependency from offline Python fixtures`）** -> **通过（PASS，零阻断）**（已于 Commit 5 `8ec7023` 入账）：
   - **Diff 摘要**：修改 `test_runner.py:34` 与 `test_updates.py:62` 两处，均将 `tempfile.TemporaryDirectory(dir=pathlib.Path.home()/'.hermes/cache/scratch')` 替换为 `tempfile.TemporaryDirectory()`（`2 files changed, 2 insertions(+), 2 deletions(-)`；相对 `b4bcca2` 累计 `3 files changed, 4 insertions(+), 4 deletions(-)`）；
   - **OCS `/tmp` 沙盒复验**：对 `git archive b26d3b3` 目标隔离模块在空 `HOME`（无 `.hermes`）与空 `TMPDIR` 下实测 **`Ran 6 tests in 3.164s, OK`**（exit `0`），`EMPTY_HOME_ENTRIES=0`、`ISOLATED_TMP_ENTRIES=0`；
   - **全量干净 `HOME`/`TMPDIR` 实测 vs 未改动原版 `b4bcca2`**：`b26d3b3`（含 `9d3050d`）在全新干净 `HOME`/`TMPDIR` 下全量 Python 实测 **`Ran 680 tests in 852.386s, OK (skipped=18)`，exit `0`**（含 `test_review_findings.py:8,26` `+40` 重复运行，对应 `640` 个唯一 AST 测试方法；`18` 项环境门控跳过不计为已执行）+ Node 全套实测 **`123 tests, 121 pass, 2 skipped`，exit `0`**；严格区分于未改动原版 `b4bcca2` 在裸干净 `HOME`/`TMPDIR` 下的 **`71` 个 setup `FileNotFoundError`**（`test_runner.py:34` 70 次 + `test_updates.py:62` 1 次）与 **`2` 项 Node 失败**；
   - **合入状态明确标注**：`b26d3b3` 当前**尚未合入** `architecture/ocs`（`git merge-base --is-ancestor b26d3b3775abfb5381499d6fac96e008634303f9 HEAD` 非零，仅作独立复审 PASS 记录）；
   - **残余边界**：opt-in `RUN_NATIVE_ACPX_TESTS=1` 测试 `test_native_shared.py`（6 处）与 `test_native_skills.py`（2 处，含 `L23` `evidence_root` `parents=True` 与 macOS `/var` -> `/private/var` `realpath` 一致性）继续归属 `S07` 治理。
+- **Round 1 Batch `1.3` 候选提交 `b4bcca2..6843cd9`（`architecture/ons`，含 `9f773f31d4b4d63afa3a119bec9758b25adef068` [`9f773f3`] 与 `6843cd93257e269ee7836024fdff3efecb3a9109` [`6843cd9`]，相对基线 `b4bcca2`）** -> **通过（PASS，零阻断项；旧 `9f773f3` 中间态 `HOLD` 已被 `6843cd9` 修复取代，不作最终判定）**：
+  - **Diff 与写面正交性**：`5 files changed, 611 insertions(+), 42 deletions(-)`（`__init__.py`、`bridge.py`、`collab.py`、`omp_bridge.py`、`test_bridge.py`）；经 `_PUBLIC_SURFACE_PROFILES` 与 `bridge.project_public_task(..., surface=...)`（`6843cd9:bridge.py:120-185`）统一 `standalone` / `hermes-native` / `omp-extension` 三表面公开投影，删除 `collab._public_task` 并在 `Collaboration.{status,list,release_only}` 保留顶层 `build_runtime_links`（保护 `HostBridge(Collaboration)` 在 `HostBridge.handle` 读取 `origin`/`controller` 时的继承不变量）；写面与 `b26d3b3`（含 `9d3050d`）的 `{test_runner.py, test_shared_prompt.cjs, test_updates.py}` 严格不相交（`∅`）；
+  - **实测状态与未完成范围声明（严禁误报为 Python 全量通过）**：Coordinator Node 全套（`6843cd9`）实测 **`121 pass / 2 skipped`**；**`6843cd9` 候选 Python 全套仍在跑（explicitly NOT claimed finished or green）**；OCS `/tmp` 孤立沙盒（`6843cd9` 叠加 `b26d3b3` 3 个不相交夹具文件，运行于空 `HOME` + 空 `TMPDIR`）下 `test_bridge.PublicTaskProjectionContractTests` + `test_plugin` + `test_collab` 实测 **`Ran 60 tests in 5.408s, OK`**（`EMPTY_HOME_ENTRIES=0`、`ISOLATED_TMP_ENTRIES=0`），另有跨 `test_bridge`、`test_omp_bridge`、`test_recovery_status`、`test_recovery_card`、`test_safe_diagnostics`、`test_release_routes`、`test_review_findings` 定向回归 **`203`** 项通过（`207 ran`，未叠加 `b26d3b3` 夹具前仅 4 项因 `test_runner.py:34` 失败）；11 组差分对比（`b4bcca2` vs `6843cd9`）实现 **`DIFF_CASES_COUNT=0`**；保持 19 模块静态图不变量（`63` 唯一边、`130` 导入点位、`4` 叶、`2` 既有 SCC）与 3 种加载模式兼容；
+  - **合入状态明确标注**：`6843cd9`（含 `9f773f3`）当前**尚未合入** `architecture/ocs`（`git merge-base --is-ancestor 6843cd93257e269ee7836024fdff3efecb3a9109 HEAD` 返回非零 `1`，仅作独立复审 PASS 记录）；
+  - **后续 `S03`/`S09` 非阻断建议**：可选将 `project_public_task` 从 `bridge.py` 抽至 `projection.py`（留 re-export）及为 `omp-extension` `runner_loss` 补加递归/闭集白名单加固。
 
 ### Commit 1 (`v0.1`) 与基线测试实测记录（Stage 2 已回填 `#13` 实测结果）
 
@@ -119,4 +125,4 @@
 - [x] **重复实现 vs 语义保真隔离**：将可归一的重复实现（3 处 `public` 投影、跨语言过滤表、4 处入口校验、SSH/Toolchain 拼装、`agy_native` 重复挽救）与必须保留的语义差异（`dialogue` vs `intervene`、`steer` vs `queue` vs `cancel+resume`、各类恢复/释放模式、Swarm vs Teamwork vs Dynamic）严格分列。
 - [x] **可执行切片与并行安全**：`S01`–`S10` 按 Low -> High 风险排序，均附齐 7 项必填属性与“源码 / 离线单测 / 合成或原生探针 / 宿主实装加载”四层分立验收标准，同 Wave 写面无重叠，兼容 `git_worktree.py` 与 `Store._check_writers`。
 - [x] **待决项显式挂起**：`D1`–`D6` 全部标记为 **`待确认`**，未越权替 PM/用户拍板（例如 `D1` `fs/*` cwd、`D2` OAR 收敛、`D3` V1 兼容期、`D5` 补丁退场、`D6` `SECURITY.md` 与 CI）。
-- [x] **Stage 2 (`v1.0`) 进展追踪与写面矩阵回填完成（Commit 2: `78ebdff`）、`v1.1` 独立基线证据对账完成（Commit 3: `1d3b4dd`）、Round 1 复审与干净 `HOME` 680 测试基线对账完成（Commit 4: `b5ee271` + `v1.3`）**：已记录 Commit 1 (`176e044`)、Commit 2 (`78ebdff335c14ae754146f73e18cf304714bb089`)、Commit 3 (`1d3b4dd8e614516923cfca805257bcc76062ae53`) 与 Commit 4 (`b5ee271` / `b5ee271caf6fd1b9a0e65cb57a0017ef445572b4`) 实测状态，完成 `python-imports.json`、`checkout-inventory.json` 与干净 `HOME`/`TMPDIR` 基线对账（严格区隔未改动原版 `b4bcca2` `71` 个 setup `FileNotFoundError` + `2` 项 Node 失败 vs 未合入隔离提交 `b26d3b3` `Ran 680 tests in 852.386s, OK (skipped=18)` + Node `123 tests, 121 pass, 2 skipped`），并在 [independent-reviews.md](independent-reviews.md) 登记候选提交 `9d3050d` 与 `b26d3b3`（`b26d3b3775abfb5381499d6fac96e008634303f9`，均未合入 `architecture/ocs`）独立复审 **PASS** 及固定 `ONS` 提交预留槽位；目前仅待后续固定 `ONS` 提交独立复审完成后再做收口回填。
+- [x] **Stage 2 (`v1.0`) 进展追踪与写面矩阵回填完成（Commit 2: `78ebdff`）、`v1.1` 独立基线证据对账完成（Commit 3: `1d3b4dd`）、Round 1 测试隔离复审与 680 基线对账完成（Commit 4: `b5ee271`、Commit 5: `8ec7023`）及 Batch `1.3` `ONS` `b4bcca2..6843cd9` 独立复审入账（`v1.4`）**：已记录 Commit 1 (`176e044`)、Commit 2 (`78ebdff335c14ae754146f73e18cf304714bb089`)、Commit 3 (`1d3b4dd8e614516923cfca805257bcc76062ae53`)、Commit 4 (`b5ee271` / `b5ee271caf6fd1b9a0e65cb57a0017ef445572b4`) 与 Commit 5 (`8ec7023` / `8ec7023f78a2f164e00ee67c1b78a68a851ea58`) 实测状态，完成三层干净 `HOME`/`TMPDIR` 基线对账（严格区隔未改动原版 `b4bcca2` `71` 个 setup `FileNotFoundError` + `2` 项 Node 失败 vs 未合入隔离提交 `b26d3b3` `Ran 680 tests in 852.386s, OK (skipped=18)` + Node `123 tests, 121 pass, 2 skipped` vs 未合入 `ONS` `b4bcca2..6843cd9` Node `121 pass / 2 skipped` + OCS 沙盒 `60 tests in 5.408s, OK` + 203 项定向测试通过，且候选 Python 全套仍显式标注为`仍在跑`），并在 [independent-reviews.md](independent-reviews.md) 登记 Round 1 全部三批候选（`1.1` `9d3050d`、`1.2` `b26d3b3`、`1.3` `b4bcca2..6843cd9` [含 `9f773f3`]，均未合入 `architecture/ocs`）独立复审 **PASS** 结论。

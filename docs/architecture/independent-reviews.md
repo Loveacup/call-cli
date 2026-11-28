@@ -1,6 +1,6 @@
-# Call CLI 独立复审台账（Round 1：测试隔离候选提交 `9d3050d` + `b26d3b3` + 预留 `ONS` 合并审阅位）
+# Call CLI 独立复审台账（Round 1：测试隔离候选提交 `9d3050d`、`b26d3b3` 与 `ONS` 候选 `b4bcca2..6843cd9`）
 
-本台账记录与 `architecture/ocs` 架构重设计并行的外部/独立分支提交复审结果（第 1 节 `9d3050d`、第 2 节 `b26d3b3` 与第 3 节固定 `ONS` 预留槽位），供后续与固定 `ONS` 提交**合并进入首批（Round 1）审阅**。所有复审结论均基于独立只读检出核验与干净沙盒实跑证据，**不改写**被审提交，亦**不提前合入** `architecture/ocs`。
+本台账记录与 `architecture/ocs` 架构重设计并行的外部/独立分支提交复审结果（第 1 节 `9d3050d`、第 2 节 `b26d3b3` 与第 3 节 `ONS` 候选 `b4bcca2..6843cd9`），供**首批（Round 1）合并审阅**。所有复审结论均基于独立只读检出核验与干净沙盒实跑证据，**不改写**被审提交，亦**不提前合入** `architecture/ocs`。
 
 > **相关文档**：[ARCHITECTURE.md](../ARCHITECTURE.md) · [progress.md](progress.md) · [backlog.md](backlog.md) · [file-inventory.md](file-inventory.md) · [dependencies-and-flows.md](dependencies-and-flows.md) · [VERIFICATION.md](../../VERIFICATION.md) · [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
@@ -12,9 +12,12 @@
 | --- | --- | --- | --- | --- | --- |
 | **1.1** | `9d3050d718b56da03b700510a75a27beab1e5842`（`9d3050d`） | `architecture/test-isolation`（父提交 `b4bcca2`） | **未合入 `architecture/ocs`**（`git merge-base --is-ancestor 9d3050d718b56da03b700510a75a27beab1e5842 HEAD` 返回非零） | **通过（PASS，零阻断项，可纳入首批与 `ONS` 合并审阅）** | `test_shared_prompt.cjs:185,485` 改用 `os.tmpdir()`；空 `HOME` + 空 `TMPDIR` 孤立沙盒实测 `25/25 pass, 0 fail, 0 skip`（exit `0`），`EMPTY_HOME_ENTRIES=0`、`ISOLATED_TMP_ENTRIES=0` |
 | **1.2** | `b26d3b3775abfb5381499d6fac96e008634303f9`（`b26d3b3`） | `architecture/test-isolation`（父提交 `9d3050d`） | **未合入 `architecture/ocs`**（`git merge-base --is-ancestor b26d3b3775abfb5381499d6fac96e008634303f9 HEAD` 返回非零） | **通过（PASS，零阻断项，可纳入首批与 `ONS` 合并审阅）** | `test_runner.py:34`、`test_updates.py:62` 改用 `tempfile.TemporaryDirectory()`；OCS `/tmp` 沙盒实测 `Ran 6 tests in 3.164s, OK`（`EMPTY_HOME_ENTRIES=0`、`ISOLATED_TMP_ENTRIES=0`）；全新干净 `HOME`/`TMPDIR` 全量 Python 实测 `Ran 680 tests in 852.386s, OK (skipped=18)`（exit `0`）+ Node `123 tests, 121 pass, 2 skipped`（exit `0`） |
-| **1.3** | 固定 `ONS` 提交（预留槽位） | 待定（`ONS` 独立分支/固定提交） | **尚未提交 / 待审** | **待审（Reserved Slot）** | 预留用于即将到来的固定 `ONS` 提交独立架构复审，届时与 `1.1`（`9d3050d`）、`1.2`（`b26d3b3`）合并完成 Round 1 审阅 |
+| **1.3** | `b4bcca2..6843cd9`（含 `9f773f31d4b4d63afa3a119bec9758b25adef068` [`9f773f3`] + `6843cd93257e269ee7836024fdff3efecb3a9109` [`6843cd9`]） | `architecture/ons`（相对基线 `b4bcca2`） | **未合入 `architecture/ocs`**（`git merge-base --is-ancestor 6843cd93257e269ee7836024fdff3efecb3a9109 HEAD` 返回非零 `1`） | **通过（PASS，零阻断项；旧 `9f773f3` 中间态 `HOLD` 已被 `6843cd9` 修复取代，不作最终判定）** | `5 files changed, 611 insertions(+), 42 deletions(-)`（`__init__.py`、`bridge.py`、`collab.py`、`omp_bridge.py`、`test_bridge.py`）；`project_public_task` 统一三表面公开投影，11 组差分核验 **`DIFF_CASES_COUNT=0`**；与 `b26d3b3` 写面严格零交集（`∅`）；Coordinator Node 全套 **`121 pass / 2 skipped`**、OCS `/tmp` 叠加沙盒 `Ran 60 tests in 5.408s, OK`（`EMPTY_HOME_ENTRIES=0`、`ISOLATED_TMP_ENTRIES=0`）+ 203 项定向测试通过，**候选 Python 全套仍在跑（不宣称完成或全绿）** |
 
-> **干净 `HOME` 全量基线口径声明（原版 `b4bcca2` vs 未合入 `b26d3b3`）**：在未预建 `$HOME/.hermes/cache/scratch` 的裸干净 `HOME`/`TMPDIR` 下，**未改动原版 `b4bcca2`** 的 Python `unittest discover -v` 报 **`71` 个 setup `FileNotFoundError`**（`test_runner.py:34` 70 次 + `test_updates.py:62` 1 次）、Node `test_shared_prompt.cjs:185,485` 报 **2** 项失败（仅在预建该目录后 Node 为 `121 pass / 0 fail / 2 skip`），**绝不记作原版 `b4bcca2` 原样全绿**；而**含 `9d3050d` 的固定隔离提交 `b26d3b3`**（位于 `architecture/test-isolation`，尚未合入 `architecture/ocs`）在全新干净 `HOME`/`TMPDIR` 下全量 Python 实测 **`Ran 680 tests in 852.386s, OK (skipped=18)`（exit `0`）**（含 `test_review_findings.py:8,26` 继承导致的 `+40` 重复计数，对应 `640` 个唯一 AST 测试方法；`18` 项环境门控跳过不计为已执行），Node 全套实测 **`123 tests, 121 pass, 2 skipped`（exit `0`）**；详情见 [progress.md](progress.md)。
+> **三层干净 `HOME` 测试基线口径声明（严禁混同原版 `b4bcca2` vs 隔离 `b26d3b3` vs 候选 `ONS` `b4bcca2..6843cd9`）**：
+> 1. **未改动原版 `b4bcca2`**：在未预建 `$HOME/.hermes/cache/scratch` 的裸干净 `HOME`/`TMPDIR` 下，Python `unittest discover -v` 报 **`71` 个 setup `FileNotFoundError`**（`test_runner.py:34` 70 次 + `test_updates.py:62` 1 次）、Node `test_shared_prompt.cjs:185,485` 报 **2** 项失败（仅在预建该目录后 Node 全套为 `121 pass / 0 fail / 2 skip`），**绝不记作原版 `b4bcca2` 原样全绿**；
+> 2. **测试隔离提交 `b26d3b3`（含 `9d3050d`，位于 `architecture/test-isolation`，未合入 `architecture/ocs`）**：在全新干净 `HOME`/`TMPDIR` 下全量 Python 实测 **`Ran 680 tests in 852.386s, OK (skipped=18)`（exit `0`）**（含 `test_review_findings.py:8,26` 继承导致的 `+40` 重复计数，对应 `640` 个唯一 AST 测试方法；`18` 项环境门控跳过不计为已执行），Node 全套实测 **`123 tests, 121 pass, 2 skipped`（exit `0`）**；
+> 3. **候选 `ONS` 提交 `b4bcca2..6843cd9`（位于 `architecture/ons`，未合入 `architecture/ocs`）**：Coordinator Node 全套实测 **`121 pass / 2 skipped`**；**候选 Python 全套仍在跑（explicitly NOT claimed finished or green）**；OCS `/tmp` 孤立沙盒（将 `6843cd9` 与 `b26d3b3` 的 3 个不相交夹具文件叠加于空 `HOME`/`TMPDIR`）下 `test_bridge.PublicTaskProjectionContractTests` + `test_plugin` + `test_collab` 实测 **`Ran 60 tests in 5.408s, OK`**（`EMPTY_HOME_ENTRIES=0`、`ISOLATED_TMP_ENTRIES=0`），另有跨 `test_bridge`、`test_omp_bridge`、`test_recovery_status`、`test_recovery_card`、`test_safe_diagnostics`、`test_release_routes`、`test_review_findings` 的 **`203`** 项定向测试通过（`207 ran`，未叠加 `b26d3b3` 夹具前仅 4 项因 `test_runner.py:34` 失败）。详情见 [progress.md](progress.md)。
 
 ---
 
@@ -158,15 +161,57 @@ index 893e786..4c9f8f9 100644
 
 ---
 
-## 3. 预留槽位：固定 `ONS` 提交独立复审（待填充，供 Round 1 合并审阅）
+## 3. `b4bcca2..6843cd9`（`architecture/ons`）独立复审：`project_public_task` 三表面统一公开投影
 
-本节为即将到达的**固定 `ONS` 提交（如 `architecture/ons` 审查交付物）**预留标准独立复审位置，以便审阅者在同一台账内连同第 1 节的 `9d3050d` 与第 2 节的 `b26d3b3` 一并完成 Round 1 合并审阅。
+本节记录 `architecture/ons` 分支相对冻结基线 `b4bcca2` 的 Batch 1 候选序列 `b4bcca2..6843cd9`（由 `9f773f3` 与后续修复提交 `6843cd9` 组成）之独立架构复审结论，连同第 1 节 `9d3050d` 与第 2 节 `b26d3b3`（协同测试隔离夹具提交）共同构成 Round 1 合并审阅依据。
 
-| 字段 | 预留值（待后续独立复审回填） |
+### 3.1 提交元数据、演进序列与合入边界
+
+| 字段 | 核验值 |
 | --- | --- |
-| **审查对象 / 提交 SHA** | `待填入（固定 ONS 提交 SHA）` |
-| **来源分支 / 父基线** | `待填入（预期基于对应冻结基线）` |
-| **复审状态** | **`待审（Reserved Slot — 尚未收到固定 ONS 提交）`** |
-| **覆盖范围** | 待填入（`ONS` 差异范围、跨语言契约、测试隔离与文档一致性核验） |
-| **复审结论** | `待判定` |
-| **合并审阅前置** | 须同步引用 `architecture/ocs` 已完成锚点（见 [progress.md#4-独立-ons-审查就绪检查清单](progress.md#4-独立-ons-审查就绪检查清单)），并保持与未合入候选 `9d3050d`、`b26d3b3`（均位于 `architecture/test-isolation`，未合入 `architecture/ocs`；全量干净 `HOME`/`TMPDIR` 实测 `680 OK (skipped=18)` + Node `123 tests, 121 pass, 2 skipped`）及未改动原版 `b4bcca2`（裸干净 `HOME`/`TMPDIR` 下 `71` 个 setup `FileNotFoundError` + `2` 项 Node 失败）严格区隔 |
+| **审查提交范围** | `b4bcca2..6843cd9`（`architecture/ons`，相对冻结基线 `b4bcca239e05ad0fa3e3ca6f18b2fa91f074da3e`） |
+| **组成提交 1（重构主体）** | `9f773f31d4b4d63afa3a119bec9758b25adef068`（`9f773f3`）· `refactor: unify surface-scoped public task projection` · `2026-11-28 15:52:19 +0800`（`5 files changed, 433 insertions(+), 42 deletions(-)`） |
+| **组成提交 2（等价修复）** | `6843cd93257e269ee7836024fdff3efecb3a9109`（`6843cd9`）· `fix: preserve standalone public runtime_links parity` · `2026-11-28 16:03:46 +0800`（`3 files changed, 187 insertions(+), 9 deletions(-)`） |
+| **作者 / 提交者** | `Alex Cai <119270534+Loveacup@users.noreply.github.com>` |
+| **累计变更统计（`git diff --stat b4bcca2..6843cd9`）** | `__init__.py \| 13 +-`、`bridge.py \| 68 ++++++++`、`collab.py \| 18 +-`、`omp_bridge.py \| 20 +--`、`test_bridge.py \| 534 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++`（`5 files changed, 611 insertions(+), 42 deletions(-)`） |
+| **与 `architecture/ocs` 关系** | **显式未合入**：`git merge-base --is-ancestor 6843cd93257e269ee7836024fdff3efecb3a9109 HEAD` 返回非零（`1`）；`architecture/ocs` 工作区未 checkout 或 merge `architecture/ons`，相关 5 文件保持 `b4bcca2` 原貌 |
+| **复审结论** | **通过（PASS，零阻断项）** — 旧 `9f773f3` 中间态因 `project_public_task` 强制递归注入 `runtime_links` 且 `Collaboration.{status,list,release_only}` 缺顶层 `build_runtime_links` 导致的 `HOLD` 已被 `6843cd9` 修复取代，不作最终判定 |
+
+### 3.2 四轴独立核验分析（`b4bcca2..6843cd9`）
+
+1. **三表面公开字段契约（`_PUBLIC_SURFACE_PROFILES` + `project_public_task`）**：
+   `bridge.py:120-185`（`6843cd9`）引入策略表 `_PUBLIC_SURFACE_PROFILES` 与统一纯投影函数 `project_public_task(value, *, surface='standalone')`，未知或非字符串 `surface` 显式抛出 `ValueError`：
+   - **`standalone`（`collab.py`）**：`omit_keys=frozenset({'native_snapshot'})`（保留 `prompt`、`reply_commands`、`origin`、`controller`、`runner_loss`）；`recursive_runtime_links=False`（因此 `Collaboration.public` 不附加 `runtime_links`，而 `Collaboration.status` / `list` / `release_only` 在 `collab.py:143,150,252` 显式附加顶层 `runtime_links=build_runtime_links(...)`，且 `release_only` / `close` 在 `collab.py:253,263` 附加 `close_receipt=public_close_receipt(receipt)`）；无 `host_binding`。
+   - **`hermes-native`（`__init__.py`）**：`omit_keys=frozenset({'prompt', 'reply_commands', 'native_snapshot'})`（保留 `origin`、`controller`、`runner_loss` 以及 `__init__.py:204` 的原始 `receipt`）；`recursive_runtime_links=True`；`Coordinator.handle` 于 `_handle` 返回后附加 `recovery_card(..., host='hermes-native')`（`__init__.py:63-67`）；无 `host_binding`。
+   - **`omp-extension`（`omp_bridge.py`）**：`omit_keys=frozenset({'origin', 'prompt', 'reply_commands', 'controller', 'native_snapshot'})`；`scrub_close_receipt=True`（在任意嵌套深度经 `recovery.public_close_receipt` 10 键闭集白名单裁剪）；`scrub_runner_loss_actor=True`（对字典型 `runner_loss` 剔除 `'actor'` 键）；`'id' in node` 时注入 `'host_binding': 'omp-extension'`；`recursive_runtime_links=True`（`{'id', 'session', 'turn'} <= node.keys()` 时注入 `runtime_links`）；`'controller' in node` 时覆写 `'controller': {'host_binding': 'omp-extension'}`（包括 `HostBridge.handle` 中的 `recovery['controller']`）；另由 `HostBridge.handle`（`omp_bridge.py:148-153`）计算并附加顶层 `'owned_by_bound_host'`。
+2. **嵌套递归遍历、结构守卫与 11 组差分等价验证**：
+   - `project_public_task` 递归构造新 `list` / `dict` 投影结果，不原地修改输入对象（`test_bridge.py` 已做 `copy.deepcopy` 不可变断言）；
+   - `runtime_links` 注入守卫要求 `'id' in node and 'session' in node and 'turn' in node`，防止仅含 `id` 的 `skills[i]` 或仅含 `task_id` 的 `recovery` 字典被误注入 `runtime_links`；
+   - `standalone` 配置 `recursive_runtime_links=False`，防止嵌套 `{id, session, turn}` 子字典（如 `nested_ref`）在 `Collaboration.public`/`status`/`list`/`release_only` 输出中意外获得 `runtime_links`；
+   - 覆盖全部 3 个表面的 11 组差分等价核验（`b4bcca2` vs `6843cd9`）实测 **`DIFF_CASES_COUNT=0`**。
+3. **原调用方迁移、继承不变量与静态依赖图守恒**：
+   - `git grep -n "_public_task" b4bcca2` 确认 `collab.py`（`L51,53,56,144,151,158,260`）为已删除函数 `collab._public_task` 的唯一调用方；
+   - `Collaboration.public`（`collab.py:134-136`）、`Coordinator.public`（`__init__.py:207-209`）、`HostBridge.public`（`omp_bridge.py:54-56`）公开签名保持完整不变，所有既有测试调用点（`test_agy_native_owner.py:464,467`、`test_history_status_diagnostic.py:97`、`test_native_history_candidate.py:320,321`、`test_omp_bridge.py:201`）无缝兼容；
+   - **关键继承不变量**：`Collaboration.{status,list,release_only}` 直接调用 `project_public_task(task, surface='standalone')` 而非 `self.public(task)`，保障子类 `HostBridge(Collaboration)` 在 `HostBridge.handle`（`omp_bridge.py:148-153`）计算 `Origin(**result.get('controller', result['origin'])).key()` 前仍保留 `origin` / `controller` 字段；
+   - `bridge.py:156-160` 函数体内惰性导入 `recovery.public_close_receipt`（兼容包相对导入与脚本绝对导入），保持 19 模块静态图不变量不变（`63` 条唯一边、`130` 个导入点位、`4` 个零内部依赖叶模块、`2` 个既有 SCC），并通过全部 3 种 Python 加载模式（`callcli_plugin` 包导入、顶层脚本导入、`dashboard/plugin_api.py` 单文件 `importlib.util.spec_from_file_location` 加载）。
+4. **可回退性与测试隔离夹具正交性**：
+   - 零 SQLite DDL 或持久数据格式变更，完全保留 V1/V2 历史记录兼容；支持通过 `git revert 6843cd9 9f773f3` 无损回退；
+   - `b4bcca2..6843cd9` 的写面 `{__init__.py, bridge.py, collab.py, omp_bridge.py, test_bridge.py}` 与 `b26d3b3`（含 `9d3050d`）的写面 `{test_runner.py, test_shared_prompt.cjs, test_updates.py}` **严格不相交（交集为空集 `∅`）**。
+
+### 3.3 `9f773f3` 中间态 `HOLD` 演进与 `6843cd9` 修复闭环
+
+- 在中间态 `9f773f3` 中，`project_public_task` 无条件对任意具备 `{id, session, turn}` 的节点递归写入 `runtime_links`，同时 `Collaboration.{status,list,release_only}` 移除了顶层 `runtime_links=build_runtime_links(...)` 拼装，导致 `standalone` 下 `Collaboration.public` 额外出现 `runtime_links` 且嵌套 `{id, session, turn}` 字典增益 `runtime_links`（当时判定 `HOLD`）。
+- 修复提交 `6843cd9` 在 `_PUBLIC_SURFACE_PROFILES` 中显式引入 `'recursive_runtime_links': False`（`standalone`）与 `True`（`hermes-native`、`omp-extension`），在 `collab.py:14,143,150,252` 恢复 `Collaboration.{status,list,release_only}` 顶层 `build_runtime_links(...)`，并在 `test_bridge.py` 增补 `test_baseline_runtime_links_placement_parity_across_surfaces` 与 `nested_ref` 回归断言，彻底消除了上述语义分叉。
+
+### 3.4 独立隔离实测与三层干净 `HOME` 口径对照
+
+- **Coordinator Node 全套（`6843cd9`）**：**`121 pass / 2 skipped`**（exit `0`）；
+- **候选 Python 全套（`6843cd9`）**：**`仍在跑`（explicitly NOT claimed finished or green）**；
+- **OCS `/tmp` 孤立沙盒（`6843cd9` 叠加 `b26d3b3` 的 3 个不相交夹具文件，运行于空 `HOME` + 空 `TMPDIR`）**：`test_bridge.PublicTaskProjectionContractTests` + `test_plugin` + `test_collab` 实测 **`Ran 60 tests in 5.408s, OK`**（`EMPTY_HOME_ENTRIES=0`、`ISOLATED_TMP_ENTRIES=0`）；
+- **跨模块定向测试实测**：在 `test_bridge`、`test_omp_bridge`、`test_recovery_status`、`test_recovery_card`、`test_safe_diagnostics`、`test_release_routes`、`test_review_findings` 共计 `207` 项中 **`203`** 项通过（未叠加 `b26d3b3` 夹具前仅 4 项因 `test_runner.py:34` 硬编码 `.hermes/cache/scratch` 失败）；
+- **对比边界（绝不混同）**：仍保持与未改动原版 `b4bcca2`（裸干净 `HOME`/`TMPDIR` 下 `71` 个 setup `FileNotFoundError` + `2` 项 Node 失败；预建 `.hermes/cache/scratch` 下 Node `121 pass / 0 fail / 2 skip`）及未合入隔离提交 `b26d3b3`（`Ran 680 tests in 852.386s, OK (skipped=18)` + Node `123 tests, 121 pass, 2 skipped`）严格区隔。
+
+### 3.5 非阻断后续演进建议（归属 `S03` / `S09`）
+
+1. **`S03` / `S09` 写面拆分衔接**：`6843cd9` 整合后，可在 `S03` 中将 `project_public_task` 从 `bridge.py` 抽离至独立纯函数模块 `projection.py`（并在 `bridge.py` 保留兼容 re-export），避免 `S03` 与 `S09` 在 `bridge.py` 上发生写面交叠；
+2. **`omp-extension` `runner_loss` 深度加固**：当前 `project_public_task` 对字典型 `runner_loss` 仅在顶层剔除 `'actor'` 键，后续在 `S03` 可将其深化为递归脱敏或闭集白名单投影（如与 `recovery.py` 统一白名单策略）。
