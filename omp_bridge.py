@@ -5,7 +5,7 @@ import secrets
 import sqlite3
 import sys
 import time
-from bridge import Origin, build_origin_context, build_runtime_links, sanitize_label
+from bridge import Origin, build_origin_context, project_public_task, sanitize_label
 from collab import Collaboration, DEFAULT_DB, _polling, _wait_deadline
 from backends import ModelSelectionError
 
@@ -53,23 +53,7 @@ class HostBridge(Collaboration):
 
     @staticmethod
     def public(value):
-        if isinstance(value, list):
-            return [HostBridge.public(item) for item in value]
-        if not isinstance(value, dict):
-            return value
-        from recovery import public_close_receipt
-        result = {key:(public_close_receipt(item) if key == 'close_receipt'
-                       else ({k: v for k, v in item.items() if k != 'actor'} if key == 'runner_loss' and isinstance(item, dict)
-                             else HostBridge.public(item)))
-                  for key,item in value.items()
-                  if key not in {'origin','prompt','reply_commands','controller','native_snapshot'}}
-        if 'id' in value:
-            result['host_binding'] = 'omp-extension'
-        if 'id' in value and 'session' in value and 'turn' in value:
-            result['runtime_links'] = build_runtime_links(value)
-        if 'controller' in value:
-            result['controller'] = {'host_binding':'omp-extension'}
-        return result
+        return project_public_task(value, surface='omp-extension')
 
     def observe(self, host, args):
         if not isinstance(host, dict):

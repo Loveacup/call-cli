@@ -11,7 +11,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from bridge import Store, Origin, build_origin_context, build_runtime_links
+from bridge import Store, Origin, build_origin_context, project_public_task
 from runner import control as runner_control
 from updates import device_lock
 from backends import BACKENDS, ModelSelectionError, prepare_start
@@ -46,14 +46,6 @@ class _Store(Store):
 
     def release_target(self, task_id, origin):
         return self._release_authorized(self.get(task_id), origin)
-
-
-def _public_task(task):
-    if isinstance(task, list):
-        return [_public_task(item) for item in task]
-    if not isinstance(task, dict):
-        return task
-    return {key: _public_task(item) for key, item in task.items() if key != 'native_snapshot'}
 
 
 class Collaboration:
@@ -141,21 +133,21 @@ class Collaboration:
 
     @staticmethod
     def public(task):
-        return _public_task(task)
+        return project_public_task(task, surface='standalone')
 
     def status(self, client, task_id):
         origin = self.origin(client)
         task = self.store.get(task_id, origin)
         from recovery import recovery_card
         host = 'omp-extension' if origin.profile == 'omp-extension' else 'standalone'
-        return dict(_public_task(task), runtime_links=build_runtime_links(task),
+        return dict(project_public_task(task, surface='standalone'),
                     recovery=recovery_card(task, self.store.path, host=host))
 
     def events(self, client, task_id, after=0):
         return self.store.events(task_id, self.origin(client), after)
 
     def list(self, client, group=None):
-        return [dict(_public_task(t), runtime_links=build_runtime_links(t))
+        return [project_public_task(t, surface='standalone')
                 for t in self.store.list(self.origin(client), group=group)]
 
     def recovery_status(self, client, task_id):
@@ -257,7 +249,7 @@ class Collaboration:
         receipt = release_only_task(self.store, origin, task_id, expected_turn, abandon=abandon)
         task = self.store.release_target(task_id, origin)
         host = 'omp-extension' if origin.profile == 'omp-extension' else 'standalone'
-        return dict(_public_task(task), runtime_links=build_runtime_links(task),
+        return dict(project_public_task(task, surface='standalone'),
                     recovery=recovery_card(task, host=host), close_receipt=public_close_receipt(receipt))
 
     def close(self, client, task_id):

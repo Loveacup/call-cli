@@ -6,7 +6,7 @@ from pathlib import Path, PureWindowsPath
 import shlex
 import sqlite3
 import sys
-from .bridge import Origin, capture_origin, capture_origin_context, build_runtime_links
+from .bridge import Origin, capture_origin, capture_origin_context, project_public_task
 from .native_continuity import NativeStore as Store
 from .transport import device_identity
 from .backends import BACKENDS, prepare_start
@@ -206,16 +206,7 @@ class Coordinator:
 
     @staticmethod
     def public(task):
-        def project(value):
-            if isinstance(value,dict):
-                projected = {key:project(item) for key,item in value.items() if key not in {'prompt','reply_commands','native_snapshot'}}
-                if 'id' in value and 'session' in value and 'turn' in value:
-                    projected['runtime_links'] = build_runtime_links(value)
-                return projected
-            if isinstance(value,list):
-                return [project(item) for item in value]
-            return value
-        return project(task)
+        return project_public_task(task, surface='hermes-native')
 
     def launch(self,store,task):
         # The native terminal captures immutable parent_session_id and chat/topic here.

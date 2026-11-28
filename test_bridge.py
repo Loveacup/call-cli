@@ -1433,5 +1433,365 @@ class ProtocolTests(unittest.TestCase):
         d.feed({'id':2,'error':{'code':-32603,'message':'prompt failure'}})
         self.assertTrue(d.failed)
 
+
+class PublicTaskProjectionContractTests(unittest.TestCase):
+    @staticmethod
+    def _rich_payload():
+        return {
+            'id': 'task-123',
+            'session': 'call-task-123',
+            'turn': 2,
+            'control_epoch': 3,
+            'launch_id': 'launch-9',
+            'process_id': 'proc-7',
+            'runner_pid': 4321,
+            'acpx_record_id': 'acpx-rec-1',
+            'acpx_session_id': 'acpx-sess-1',
+            'native_session_id': 'nat-sess-2',
+            'native_predecessor_session_id': 'nat-sess-1',
+            'native_owner_exit': {'pid': 888, 'code': 1},
+            'backend_request_id': 'task-123:2',
+            'device': 'local',
+            'cwd': '/tmp/work',
+            'state': 'unknown',
+            'prompt': 'TOP_SECRET_PROMPT',
+            'origin': {
+                'profile': 'default',
+                'session_id': 'ORIG_SESS',
+                'session_key': 'ORIG_KEY',
+                'platform': 'telegram',
+                'chat_id': 'c1',
+                'thread_id': 't1',
+            },
+            'controller': {
+                'profile': 'default',
+                'session_id': 'CTRL_SESS',
+                'session_key': 'CTRL_KEY',
+                'platform': 'telegram',
+                'chat_id': 'c2',
+                'thread_id': 't2',
+            },
+            'native_snapshot': [{'private_replay': 'TOP_NATIVE_SNAPSHOT'}],
+            'commands': {
+                'cmd-1': {
+                    'status': 'accepted',
+                    'prompt': 'NESTED_CMD_PROMPT',
+                    'native_snapshot': {'secret': 'NESTED_CMD_SNAPSHOT'},
+                }
+            },
+            'reply_commands': {'rep-1': {'prompt': 'REPLY_CMD_PROMPT'}},
+            'recovery': {
+                'task_id': 'task-123',
+                'controller': {'session_id': 'NESTED_CTRL_SECRET'},
+                'native_snapshot': {'secret': 'NESTED_REC_SNAPSHOT'},
+            },
+            'close_receipt': {
+                'state': 'released',
+                'phase': 'verified',
+                'stage': 'done',
+                'reason_code': 'ok',
+                'external_close_attempted': True,
+                'resource_state': 'released',
+                'business_state': 'completed',
+                'risk': 'none',
+                'arbitraryDetachedDescendantsProven': False,
+                'operation': 'close',
+                'target': {'owner': {'session_id': 'PRIVATE_TARGET_OWNER'}},
+                'owner': 'PRIVATE_OWNER',
+                'actor': {'session_id': 'PRIVATE_RECEIPT_ACTOR'},
+                'attempts': [{'note': 'PRIVATE_ATTEMPT'}],
+                'proof': 'PRIVATE_PROOF',
+            },
+            'runner_loss': {
+                'reason_code': 'runner_dead',
+                'detected_at': 12345,
+                'actor': {'session_id': 'PRIVATE_LOSS_ACTOR'},
+            },
+            'skills': [
+                {
+                    'id': 'skill-alpha',
+                    'name': 'Alpha',
+                    'native_snapshot': {'secret': 'NESTED_SKILL_SNAPSHOT'},
+                }
+            ],
+            'events': [
+                {
+                    'seq': 1,
+                    'native_snapshot': {'secret': 'NESTED_EVENT_SNAPSHOT'},
+                    'close_receipt': {
+                        'state': 'hold',
+                        'operation': 'native-recovery',
+                        'target': 'PRIVATE_EV_TARGET',
+                        'actor': 'PRIVATE_EV_ACTOR',
+                    },
+                }
+            ],
+        }
+
+    def test_cross_surface_parity_redaction_and_non_mutation(self):
+        import copy
+        import collab
+        import omp_bridge
+        import test_plugin
+        from bridge import build_runtime_links, project_public_task
+        from recovery import public_close_receipt
+
+        payload = self._rich_payload()
+        snapshot = copy.deepcopy(payload)
+        coordinator_cls = test_plugin.load_plugin().Coordinator
+
+        callers = (
+            ('standalone', collab.Collaboration.public),
+            ('hermes-native', coordinator_cls.public),
+            ('omp-extension', omp_bridge.HostBridge.public),
+        )
+        projected_by_surface = {}
+        for surface, caller in callers:
+            with self.subTest(surface=surface):
+                actual = caller(payload)
+                expected = project_public_task(payload, surface=surface)
+                self.assertEqual(actual, expected)
+                self.assertEqual(caller([payload]), project_public_task([payload], surface=surface))
+                self.assertEqual(payload, snapshot)
+                self.assertNotIn('native_snapshot', json.dumps(actual))
+                self.assertEqual(actual['runtime_links'], build_runtime_links(payload))
+                self.assertNotIn('runtime_links', actual['skills'][0])
+                self.assertNotIn('runtime_links', actual['recovery'])
+                projected_by_surface[surface] = actual
+
+        standalone = projected_by_surface['standalone']
+        self.assertEqual(standalone['prompt'], 'TOP_SECRET_PROMPT')
+        self.assertEqual(standalone['commands']['cmd-1']['prompt'], 'NESTED_CMD_PROMPT')
+        self.assertEqual(standalone['reply_commands'], {'rep-1': {'prompt': 'REPLY_CMD_PROMPT'}})
+        self.assertEqual(standalone['origin'], snapshot['origin'])
+        self.assertEqual(standalone['controller'], snapshot['controller'])
+        self.assertEqual(standalone['recovery']['controller'], snapshot['recovery']['controller'])
+        self.assertEqual(standalone['close_receipt'], snapshot['close_receipt'])
+        self.assertEqual(standalone['runner_loss'], snapshot['runner_loss'])
+        self.assertNotIn('host_binding', standalone)
+        self.assertNotIn('host_binding', standalone['skills'][0])
+
+        hermes = projected_by_surface['hermes-native']
+        self.assertNotIn('prompt', hermes)
+        self.assertNotIn('prompt', hermes['commands']['cmd-1'])
+        self.assertNotIn('reply_commands', hermes)
+        self.assertEqual(hermes['origin'], snapshot['origin'])
+        self.assertEqual(hermes['controller'], snapshot['controller'])
+        self.assertEqual(hermes['recovery']['controller'], snapshot['recovery']['controller'])
+        self.assertEqual(hermes['close_receipt'], snapshot['close_receipt'])
+        self.assertEqual(hermes['runner_loss'], snapshot['runner_loss'])
+        self.assertNotIn('host_binding', hermes)
+        self.assertNotIn('host_binding', hermes['skills'][0])
+
+        omp = projected_by_surface['omp-extension']
+        omp_blob = json.dumps(omp)
+        for hidden in (
+            'origin', 'prompt', 'reply_commands', 'native_snapshot',
+            'ORIG_SESS', 'CTRL_SESS', 'NESTED_CTRL_SECRET',
+            'PRIVATE_TARGET_OWNER', 'PRIVATE_OWNER', 'PRIVATE_RECEIPT_ACTOR',
+            'PRIVATE_ATTEMPT', 'PRIVATE_PROOF', 'PRIVATE_LOSS_ACTOR',
+            'PRIVATE_EV_TARGET', 'PRIVATE_EV_ACTOR',
+        ):
+            self.assertNotIn(hidden, omp_blob)
+        self.assertEqual(omp['host_binding'], 'omp-extension')
+        self.assertEqual(omp['skills'][0]['host_binding'], 'omp-extension')
+        self.assertEqual(omp['controller'], {'host_binding': 'omp-extension'})
+        self.assertEqual(omp['recovery']['controller'], {'host_binding': 'omp-extension'})
+        self.assertEqual(omp['close_receipt'], public_close_receipt(snapshot['close_receipt']))
+        self.assertEqual(
+            omp['events'][0]['close_receipt'],
+            public_close_receipt(snapshot['events'][0]['close_receipt']),
+        )
+        self.assertEqual(omp['runner_loss'], {'reason_code': 'runner_dead', 'detected_at': 12345})
+
+    def test_deleted_helper_unknown_surface_and_structural_runtime_links_guard(self):
+        import collab
+        from bridge import build_runtime_links, project_public_task
+
+        self.assertFalse(hasattr(collab, '_public_task'))
+
+        for bad_surface in ('unknown-surface', '', None, ['standalone']):
+            with self.subTest(bad_surface=bad_surface), self.assertRaises(ValueError):
+                project_public_task({'id': 't1'}, surface=bad_surface)
+
+        non_tasks = (
+            {'id': 'only-id'},
+            {'id': 'x', 'session': 's1'},
+            {'session': 's1', 'turn': 1},
+            {'id': 'x', 'turn': 1},
+            {'name': 'plain-dict'},
+        )
+        task_dict = {'id': 't-real', 'session': 'call-t-real', 'turn': 2, 'device': 'local', 'cwd': '/work'}
+        for surface in ('standalone', 'hermes-native', 'omp-extension'):
+            for non_task in non_tasks:
+                with self.subTest(surface=surface, non_task=non_task):
+                    projected = project_public_task(non_task, surface=surface)
+                    self.assertNotIn('runtime_links', projected)
+                    if surface == 'omp-extension' and 'id' in non_task:
+                        self.assertEqual(projected['host_binding'], 'omp-extension')
+                    else:
+                        self.assertNotIn('host_binding', projected)
+            projected_task = project_public_task(task_dict, surface=surface)
+            self.assertEqual(projected_task['runtime_links'], build_runtime_links(task_dict))
+
+    def test_end_to_end_host_readbacks_enforce_surface_projection(self):
+        import collab
+        import omp_bridge
+        import test_plugin
+        from bridge import build_runtime_links, project_public_task
+
+        with tempfile.TemporaryDirectory() as d:
+            skill_dir = Path(d) / 'sample-skill'
+            skill_dir.mkdir()
+            (skill_dir / 'SKILL.md').write_text('# Sample skill\n')
+            skill_spec = [{'path': str(skill_dir), 'mode': 'optional'}]
+
+            c = collab.Collaboration(Path(d) / 'collab.sqlite3', launch=lambda t: None)
+            client = c.connect('omp')['client_id']
+            created = c.start(
+                client, agent='agy', cwd=d, prompt='STANDALONE_SECRET_PROMPT',
+                skills=skill_spec,
+            )
+            tid = created['id']
+            c.store.update(
+                tid,
+                state='unknown',
+                acpx_record_id='rec-standalone',
+                native_snapshot=[{'private_replay': 'CANARY_STANDALONE_SNAP'}],
+                commands={'cmd-1': {'status': 'accepted', 'prompt': 'STANDALONE_CMD_PROMPT'}},
+                reply_commands={'rep-1': {'prompt': 'STANDALONE_REP_PROMPT'}},
+                runner_loss={'reason_code': 'runner_dead', 'actor': {'session_id': 'STANDALONE_LOSS_ACTOR'}},
+            )
+            raw_c = c.store.get(tid)
+            expected_c = project_public_task(raw_c, surface='standalone')
+
+            st_c = c.status(client, tid)
+            self.assertNotIn('native_snapshot', json.dumps(st_c))
+            self.assertNotIn('CANARY_STANDALONE_SNAP', json.dumps(st_c))
+            self.assertEqual(st_c['prompt'], 'STANDALONE_SECRET_PROMPT')
+            self.assertEqual(st_c['reply_commands'], {'rep-1': {'prompt': 'STANDALONE_REP_PROMPT'}})
+            self.assertEqual(st_c['origin'], raw_c['origin'])
+            self.assertEqual(st_c['runner_loss'], {'reason_code': 'runner_dead', 'actor': {'session_id': 'STANDALONE_LOSS_ACTOR'}})
+            self.assertEqual(st_c['runtime_links'], build_runtime_links(raw_c))
+            self.assertNotIn('host_binding', st_c)
+            self.assertEqual(st_c['skills'][0]['id'], 'skill-1')
+            self.assertNotIn('host_binding', st_c['skills'][0])
+            self.assertNotIn('runtime_links', st_c['skills'][0])
+            self.assertIn('recovery', st_c)
+
+            self.assertEqual(c.list(client), [expected_c])
+
+            rel_c = c.release_only(client, tid, expected_turn=1, abandon=True)
+            raw_c_after = c.store.get(tid)
+            self.assertNotIn('native_snapshot', json.dumps(rel_c))
+            self.assertNotIn('CANARY_STANDALONE_SNAP', json.dumps(rel_c))
+            self.assertEqual(rel_c['runtime_links'], build_runtime_links(raw_c_after))
+            self.assertIn('recovery', rel_c)
+            self.assertEqual(rel_c['close_receipt']['state'], 'released')
+            self.assertEqual(raw_c_after['native_snapshot'], [{'private_replay': 'CANARY_STANDALONE_SNAP'}])
+
+            mod = test_plugin.load_plugin()
+            env = {'HERMES_SESSION_ID': 'hermes-s1', 'HERMES_SESSION_KEY': 'hermes-key-1'}
+            coord = mod.Coordinator(test_plugin.Ctx(), Path(d) / 'hermes', lambda k, x='': env.get(k, x))
+            htask = coord.handle({
+                'action': 'start', 'agent': 'agy', 'cwd': d,
+                'prompt': 'HERMES_SECRET_PROMPT', 'skills': skill_spec,
+            })['task']
+            htid = htask['id']
+            hstore = mod.Store(Path(d) / 'hermes/call-cli/tasks.sqlite3')
+            hstore.update(
+                htid,
+                native_snapshot=[{'private_replay': 'CANARY_HERMES_SNAP'}],
+                commands={'cmd-1': {'status': 'accepted', 'prompt': 'HERMES_CMD_PROMPT'}},
+                reply_commands={'rep-1': {'prompt': 'HERMES_REP_PROMPT'}},
+            )
+            raw_h = hstore.get(htid)
+            expected_h = project_public_task(raw_h, surface='hermes-native')
+
+            st_h = coord.handle({'action': 'status', 'task_id': htid})
+            self.assertEqual(st_h['task'], expected_h)
+            self.assertNotIn('prompt', st_h['task'])
+            self.assertNotIn('prompt', st_h['task']['commands']['cmd-1'])
+            self.assertNotIn('reply_commands', st_h['task'])
+            self.assertNotIn('native_snapshot', st_h['task'])
+            for secret in ('HERMES_SECRET_PROMPT', 'HERMES_CMD_PROMPT',
+                           'HERMES_REP_PROMPT', 'CANARY_HERMES_SNAP'):
+                self.assertNotIn(secret, json.dumps(st_h))
+            self.assertNotIn('native_snapshot', json.dumps(st_h))
+            self.assertEqual(st_h['task']['origin'], raw_h['origin'])
+            self.assertNotIn('host_binding', st_h['task'])
+            self.assertNotIn('host_binding', st_h['task']['skills'][0])
+            self.assertNotIn('runtime_links', st_h['task']['skills'][0])
+            self.assertEqual(st_h['task']['runtime_links'], build_runtime_links(raw_h))
+            self.assertEqual(coord.handle({'action': 'list'})['tasks'], [expected_h])
+
+            hb = omp_bridge.HostBridge(Path(d) / 'omp.sqlite3', launch=lambda t: None)
+            host = {'session_id': 'OMP_PRIVATE_SESS', 'agent_id': 'OMP_PRIVATE_AGENT'}
+            cap = hb.bind(host)
+            otask = hb.handle(host, cap, {
+                'action': 'start', 'agent': 'agy', 'cwd': d,
+                'prompt': 'OMP_SECRET_PROMPT', 'skills': skill_spec,
+            })['task']
+            otid = otask['id']
+            hb.store.update(
+                otid,
+                state='unknown',
+                native_snapshot=[{'private_replay': 'CANARY_OMP_SNAP'}],
+                commands={'cmd-1': {'status': 'accepted', 'prompt': 'OMP_CMD_PROMPT'}},
+                reply_commands={'rep-1': {'prompt': 'OMP_REP_PROMPT'}},
+                runner_loss={'reason_code': 'runner_dead', 'actor': {'session_id': 'OMP_LOSS_ACTOR'}},
+                close_receipt={
+                    'state': 'released',
+                    'phase': 'verified',
+                    'operation': 'close',
+                    'target': {'owner': 'OMP_RECEIPT_TARGET'},
+                    'owner': 'OMP_RECEIPT_OWNER',
+                    'actor': 'OMP_RECEIPT_ACTOR',
+                    'attempts': [{'a': 1}],
+                    'proof': 'OMP_RECEIPT_PROOF',
+                },
+            )
+            raw_o = hb.store.get(otid)
+            expected_o = project_public_task(raw_o, surface='omp-extension')
+
+            st_o = hb.handle(host, cap, {'action': 'status', 'task_id': otid})
+            ls_o = hb.handle(host, cap, {'action': 'list'})
+            wt_o = hb.handle(host, cap, {'action': 'wait', 'task_id': otid, 'timeout': 0})
+
+            self.assertIs(st_o['task']['owned_by_bound_host'], True)
+            self.assertEqual(ls_o['tasks'], [expected_o])
+            for pkt_name, projected_task in (('status', st_o['task']), ('list', ls_o['tasks'][0]), ('wait', wt_o['task'])):
+                with self.subTest(omp_action=pkt_name):
+                    self.assertNotIn('origin', projected_task)
+                    self.assertNotIn('prompt', projected_task)
+                    self.assertNotIn('prompt', projected_task['commands']['cmd-1'])
+                    self.assertNotIn('reply_commands', projected_task)
+                    self.assertNotIn('native_snapshot', projected_task)
+                    self.assertEqual(projected_task['host_binding'], 'omp-extension')
+                    self.assertEqual(projected_task['controller'], {'host_binding': 'omp-extension'})
+                    self.assertEqual(projected_task['runner_loss'], {'reason_code': 'runner_dead'})
+                    self.assertEqual(
+                        projected_task['close_receipt'],
+                        {'state': 'released', 'phase': 'verified', 'operation': 'close'},
+                    )
+                    self.assertEqual(projected_task['skills'][0]['id'], 'skill-1')
+                    self.assertEqual(projected_task['skills'][0]['host_binding'], 'omp-extension')
+                    self.assertNotIn('runtime_links', projected_task['skills'][0])
+                    self.assertEqual(projected_task['runtime_links'], build_runtime_links(raw_o))
+                    if pkt_name in {'status', 'wait'}:
+                        self.assertEqual(projected_task['recovery']['controller'], {'host_binding': 'omp-extension'})
+            for pkt in (st_o, ls_o, wt_o):
+                blob = json.dumps(pkt)
+                self.assertNotIn('native_snapshot', blob)
+                self.assertNotIn('reply_commands', blob)
+                for hidden in (
+                    'OMP_PRIVATE_SESS', 'OMP_PRIVATE_AGENT', 'OMP_SECRET_PROMPT',
+                    'OMP_CMD_PROMPT', 'OMP_REP_PROMPT', 'CANARY_OMP_SNAP',
+                    'OMP_LOSS_ACTOR', 'OMP_RECEIPT_TARGET', 'OMP_RECEIPT_OWNER',
+                    'OMP_RECEIPT_ACTOR', 'OMP_RECEIPT_PROOF',
+                ):
+                    self.assertNotIn(hidden, blob)
+
+
 if __name__ == '__main__':
     unittest.main()
