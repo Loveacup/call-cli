@@ -103,6 +103,8 @@ flowchart LR
 | `bridge.py <-> release.py`（`C5`）、`_ExistingStore` 与 `NativeStore` 覆写私有钩子 | `fences.py` + `PrincipalPolicy` Port + `AcpxReleaseBackend` | `Store` / `Release` / `close_task` / `recover_native`（保留 `NativeBackend` 别名） | 隔离持久 SQLite 围栏 DDL/triggers 与业务状态机，零生产表迁移风险 | `S09` · [ADR-0004](adr/0004-fail-closed-recovery-and-durable-fences.md) |
 | 运行时三轨并行与测试子类继承重复计数 | `backends.py` Seam + `fixtures/` 共享测试夹具 | `prepare_start` / `run` / `control` | 先将 58 测试重锚至公开接口（`S07`），再由 `D1`–`D6` 门控 `S10` 收敛 | `S07`, `S10` · [ADR-0003](adr/0003-execution-runtime-seams-acpx-native-oar.md) |
 
+> **静态导入与 SCC 治理边界**（对账 `../baseline.Gz1vkd/python-imports.json`）：`19` 个顶层 Python 运行时模块共 `63` 条唯一语法 `(module -> dep)` 边（`129` 个 AST 导入位点）、`4` 个零依赖叶模块（`events`、`git_worktree`、`recovery`、`transport`）与精确 `2` 个强连通分量——**`SCC-1: ['bridge', 'release']`**（对应 `C5`）和 **`SCC-2: ['acpx_backend', 'agy', 'agy_dynamic', 'agy_native', 'backends', 'oar_backend']`**（汇总 `C1`–`C4`）。由于闭环回边均为函数内惰性导入或定义后模块级后置导入（详见 [dependencies-and-flows.md](architecture/dependencies-and-flows.md#14-循环依赖清单explicit-cycle-registry)），**不存在启动导入死循环（非启动死循环）**；`SCC-1` 与 `SCC-2` 仅作**人工核查优先级**，**不自动作为本批改动范围**，仅在按需触发并经波次门控的切片 `S02`/`S08`/`S09` 中实施解环。
+
 ---
 
 ## 3. 远端 `b4bcca2` 基线 vs 未整合本地定制与运行态边界
@@ -116,6 +118,22 @@ flowchart LR
 | 静默兼容补丁 | `compat/hermes-silence/`（仅针对 Hermes `2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19` 的未应用补丁包与只读 `check.py`） | 极度依赖目标 Hermes checkout 精确哈希，未应用到任何运行服务；另 SJ Jev `[SILENT]` 两行守卫仅为私有候选，未合入本仓 | [compat/hermes-silence/README.md:3-25](../compat/hermes-silence/README.md#L3-L25) · [VERIFICATION.md:40](../VERIFICATION.md#L40) |
 | 运维固定释放策略与工具链 | `dashboard/plugin_api.py` 路由与 `plugin.yaml` `local_toolchain_bin` 配置项声明 | 运维持有的 `mode-0600` `<default-hermes-root>/plugin-data/call-cli/release-policy.json`、宿主机 `plugins.entries.call-cli.settings.local_toolchain_bin` 及 `CALL_CLI_OAR_DIST` 仅在宿主私有配置中存在 | [release.py:124-139](../release.py#L124-L139) · [plugin.yaml:14-17](../plugin.yaml#L14-L17) · [integrations.md:67-76](integrations.md#L67-L76) |
 | 个人设备清单与隐私证据 | 分发模板 `skill/`、合成测试与脱敏夹具（`fixtures/*` 含 8 文件） | 维护者私有设备清单、SSH Host 别名、`evidence/` 实跑日志与未公开的 `PLAN.md` 均在 `.gitignore` 外或仓外保留 | [integrations.md:30](integrations.md#L30) · [publication-2026-11-16.md:15](publication-2026-11-16.md#L15) · [CONTRIBUTING.md:13](../CONTRIBUTING.md#L13) |
+| 本地原始提交 `0a63e0d` 差异盘点（纯计账） | `public_commit` `b4bcca2` 共 `141` 追踪文件；其中与 `0a63e0d` 一致 `same=68`，差异 `different=52`，仅公开仓新增 `only_public=21` | `local_commit` `0a63e0d` 共 `121` 文件，含 `only_local=1`（`PLAN.md`）及 `52` 处与公开基线不同的文件；未通过集成前对账门禁前严禁直接覆盖本地或运行态 | `../baseline.Gz1vkd/checkout-inventory.json`（仅静态计账，严禁读取本地原始仓或 `~/.hermes`/`~/.acpx`） |
+
+### 3.1 `b4bcca2` vs `0a63e0d` 检出盘点对账明细（仅计账，零本地/运行态访问）
+
+依据独立静态盘点清单 `../baseline.Gz1vkd/checkout-inventory.json`（**仅作文件清单计账，本分析绝不读取或修改本地原始仓 `0a63e0d`、`integration`/`ons`/`repository.git` 检出或运行态 `~/.hermes`/`~/.acpx`**），`public_commit` `b4bcca2`（`141` 追踪文件）与 `local_commit` `0a63e0d`（`121` 文件）的四分类精确对账如下：
+
+- **`same=68`**：双方内容完全一致的 68 个文件（含 `skills.py`、`transport.py`、`updates.py`、`dashboard/*`、`codex-ssh.cjs`、`models.cjs`、`release-backend.cjs`、`remote-client.*`、`shared-prompt.cjs`、`skill-stage.cjs`、`compat/hermes-silence/*`、6 个夹具、31 个测试与 7 份根文档/参考）。
+- **`different=52`**：双方均有追踪但内容存在差异的 52 个文件，具体包括：
+  - **`15` 个运行时模块**：`__init__.py`、`acpx_backend.py`、`agy.py`、`agy_dynamic.py`、`agy_native.py`、`backends.py`、`bridge.py`、`collab.py`、`events.py`、`native_continuity.py`、`omp-extension.mjs`、`omp_bridge.py`、`recovery.py`、`release.py`、`runner.py`；
+  - **`18` 个文档/技能/静态资产文件**：`README.md`、`README.zh-CN.md`、`ROADMAP.md`、`VERIFICATION.md`、`docs/configuration.md`、`docs/integrations.md`、`docs/usage.md`、`docs/assets/call-cli-architecture.png`、`docs/assets/call-cli-banner.png`、`docs/assets/render_banner.py`、`skill/SKILL.md`、`skill/references/{coordination,core-requirements,hermes-host,native-commands,online-collab,skill-passing}.md`、`skill/templates/task.md`；
+  - **`1` 个夹具**：`fixtures/agy_native_agent.py`；
+  - **`18` 个测试文件**：`test_agy_dynamic.py`、`test_agy_native_owner.py`、`test_bridge.py`、`test_collab.py`、`test_native_continuity.py`、`test_native_history_candidate.py`、`test_navigation_protocol.py`、`test_omp_bridge.py`、`test_omp_extension.mjs`、`test_plugin.py`、`test_recovery_status.py`、`test_release_backend.cjs`、`test_release_only.py`、`test_remote_client.py`、`test_runner.py`、`test_shared_prompt.cjs`、`test_swarm_thin.py`、`test_teamwork_thin.py`。
+- **`only_public=21`**：仅存在于公开基线 `b4bcca2` 的 21 个文件，包括 `git_worktree.py`、`oar_backend.py`、`oar-bridge.mjs`、`fixtures/oar_agy_agent.py`、`9` 个测试文件（`test_agy_aliases.py`、`test_c1_successor_close.py`、`test_interruption_continuity.py`、`test_lost_runner_recovery.py`、`test_native_continuity_fp.py`、`test_oar_coexist.py`、`test_old_session_lock.py`、`test_reporting_timecheck.py`、`test_worktree_collab.py`）与 `8` 个文档/配图资产（`docs/publication-2026-11-16.md`、`docs/publication-2026-11-18.md` 及 6 张 PNG 配图）。
+- **`only_local=1`**：仅存在于本地原始提交 `0a63e0d` 的 1 个文件：`PLAN.md`。
+
+> **集成前对账门禁（Pre-Integration Reconciliation Gate）**：任何演进切片或集成合流动作在触达本地原始检出（`0a63e0d`）或现役宿主环境之前，必须先执行独立对账门禁，逐文件裁决上述 `different=52`、`only_public=21` 与 `only_local=1`（`PLAN.md`）的保留、三方合并或退场策略（并保持零未授权读取本地私有仓或 `~/.hermes`/`~/.acpx`）。
 
 ---
 
@@ -241,10 +259,11 @@ flowchart LR
   - 根目录共 **58 个测试文件**：50 个 `test_*.py`（含无 `TestCase` 的调度辅助模块 `test_dispatch.py`，其余为 `unittest`）、6 个 `test_*.cjs`（`node --test` 及 `test_release_backend.cjs` 独立证明脚本）、1 个 `test_omp_extension.mjs`（`node --test`）、1 个 `test_remote_client_ps.ps1`（Windows PowerShell）。
   - `fixtures/` 目录共 **8 个测试夹具文件**（`.py` / `.cjs` / `.json`）。
   - `compat/hermes-silence/run_tests.py`（归于第 3 分组 8 文件）为针对外部 Hermes 源码的独立隔离 `pytest` 验证脚本。
-- **已知测试陷阱与 CI 现状**：
+- **已知测试陷阱、干净 `HOME` 前置条件与 CI 现状**：
   1. **`unittest` 子类继承重复计数**：`test_review_findings.py:8,26` 分别继承 `SwarmThinTests` 与 `RecoveryStatusTests`，导致 `unittest` runner 统计方法数被重复计数（`VERIFICATION.md:20` 已明确警示）。
-  2. **无自动 CI 工作流**：仓内不存在 `.github/workflows`（`docs/publication-2026-11-18.md:25` 已确认，见待确认决策 `D6`）。
-  3. **四层验证边界与本轮实测记录**：源码/AST 门禁、离线合成传输单测、合成/原生子进程探针（如 `RUN_NATIVE_ACPX_TESTS=1` / `CALL_CLI_OAR_TEST_DIST`）、与真实宿主实装消费/投递分别报告，禁止混同（[VERIFICATION.md#current-acceptance-index](../VERIFICATION.md#current-acceptance-index)）；`b4bcca2` 本轮离线核验实测数值与未运行项边界见 [architecture/progress.md](architecture/progress.md)。
+  2. **干净 `HOME` 下 `$HOME/.hermes/cache/scratch` 隐式目录前置条件**：[VERIFICATION.md:473](../VERIFICATION.md#L473) 明确要求先执行 `mkdir -p "$HOME/.hermes/cache/scratch"` 并传 `TMPDIR="$HOME/.hermes/cache/scratch"`，而 [CONTRIBUTING.md:16](../CONTRIBUTING.md#L16) 遗漏该前置步骤。源码中 `test_runner.py:34`、`test_updates.py:62`、`test_native_shared.py`（L14,60,129,160,245,308）、`test_native_skills.py`（L20,23）与 `test_shared_prompt.cjs:185,485` 均直接假定 `$HOME/.hermes/cache/scratch` 已存在；协调者在无预建该目录的洁净 `HOME` 下观察到 `test_shared_prompt.cjs` 失败 2 项及 Python 命中 `71` 次 `FileNotFoundError`，而在**预建 `.hermes/cache/scratch` 的洁净 `HOME` 下 Node 全套实测为 `121 pass / 0 fail / 2 skip`（共 `123` 项，exit `0`）**。待在 `S01` 对齐文档前提并在 `S07` 使测试自建目录或遵循 `TMPDIR`。
+  3. **无自动 CI 工作流**：仓内不存在 `.github/workflows`（`docs/publication-2026-11-18.md:25` 已确认，见待确认决策 `D6`）。
+  4. **四层验证边界与本轮实测状态（含 Python 基线实态）**：源码/AST 门禁、离线合成传输单测、合成/原生子进程探针（如 `RUN_NATIVE_ACPX_TESTS=1` / `CALL_CLI_OAR_TEST_DIST`）、与真实宿主实装消费/投递分别报告，禁止混同（[VERIFICATION.md#current-acceptance-index](../VERIFICATION.md#current-acceptance-index)）；需明确记录：**独立全量 Python 基线（洁净 `HOME`）目前仍在运行中（`在跑`，尚未报告完成，严禁声称全量 Python 已通过）**，阶段性实测边界与未运行项见 [architecture/progress.md](architecture/progress.md)。
 
 ### 维度 12：明确不适用（N/A）与未覆盖面证据表
 
@@ -276,7 +295,7 @@ flowchart LR
 
 ## 6. 演进切片总览（`S01`–`S10`，按风险从低到高）
 
-各切片的 7 项必填字段（风险等级、真实调用方与契约、基线兼容、精确验证命令、回退方案、独立并行写面、4 级验收条件）及波次 DAG 见 [architecture/backlog.md](architecture/backlog.md)：
+各切片的 7 项必填字段（风险等级、真实调用方与契约、基线兼容、精确验证命令、回退方案、独立并行写面、4 级验收条件）及波次 DAG 见 [architecture/backlog.md](architecture/backlog.md)。其中 `SCC-1: ['bridge', 'release']` 与 `SCC-2: ['acpx_backend', 'agy', 'agy_dynamic', 'agy_native', 'backends', 'oar_backend']` 仅作**人工核查优先级**（闭环回边均为惰性或定义后后置导入，**非启动死循环**），**不自动作为本批强制改动范围**，仅在受各自前提门控的 `S02`/`S08`/`S09` 中按需解环：
 
 1. **`S01`（Low）**：Contract & Doc Parity Baseline + Drift Gate（契约与文档一致性基线与漂移门禁，含 `SECURITY.md` 边界对齐）
 2. **`S02`（Low）**：Internal Package Bootstrap & Import Seam Cleanup (`contracts.py`)（包结构与双路径 `try/except ImportError` 导入接缝清理）

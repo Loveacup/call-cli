@@ -1,6 +1,6 @@
 # Call CLI 架构分析与重设计进度追踪（OCS 分支）
 
-本文件追踪 `architecture/ocs` 分支架构地图、ADR 与收敛待办池从 **Stage 1 (`v0.1` 可用初版)** 到 **Stage 2 (`v1.0` 完整全图)** 的交付状态、基线校验事实、运行态边界警示与独立 `ONS` 审查就绪清单。
+本文件追踪 `architecture/ocs` 分支架构地图、ADR 与收敛待办池从 **Stage 1 (`v0.1` 可用初版)**、**Stage 2 (`v1.0` 完整全图)** 到 **`v1.1` 独立基线证据对账** 的交付状态、基线校验事实、运行态边界警示与独立 `ONS` 审查就绪清单。
 
 > **相关文档**：[ARCHITECTURE.md](../ARCHITECTURE.md) · [file-inventory.md](file-inventory.md) · [dependencies-and-flows.md](dependencies-and-flows.md) · [backlog.md](backlog.md) · [ROADMAP.md](../../ROADMAP.md) · [VERIFICATION.md](../../VERIFICATION.md)
 
@@ -20,7 +20,7 @@
 
 ---
 
-## 2. 里程碑追踪：`v0.1` 可用初版 vs `v1.0` 完整全图
+## 2. 里程碑追踪：`v0.1`、`v1.0` 与 `v1.1` 证据对账
 
 ### Milestone `v0.1`（Stage 1 — 可用初版，已提交 Commit 1: `176e044`）
 
@@ -33,14 +33,34 @@
   - [x] `ROADMAP.md` 最小入口扩写、`docs/ARCHITECTURE.md`（12 维度 + N/A 证据）及 `docs/adr/README.md`、`0001`–`0005` — 由 `@spec` 完成
   - [x] `verifier` Stage 1 门禁校验与 Commit 1 本地提交（已于 `176e044141f535946da66c84aa3b200efc805ccc` 提交，精确结果见下）
 
-### Milestone `v1.0`（Stage 2 — 完整全图，目标 Commit 2）
+### Milestone `v1.0`（Stage 2 — 完整全图，已提交 Commit 2: `78ebdff`）
 
 - **目标**：全文档交叉对齐精确行号、符号级接口注释、测试覆盖与重复计数揭示、`file-inventory.md` ↔ `dependencies-and-flows.md` ↔ `backlog.md` 并行写面校验、记录 Commit 1 SHA 与 `verifier` 实测基线测试输出，并提交 Commit 2。
 - **Stage 2 待办项**：
   - [x] 记录 Commit 1 (`v0.1`) 完整 SHA 与 `git show --stat` 摘要
   - [x] 逐字记录 `verifier` 在 `b4bcca2` 实测的 Python 与 Node 基线测试输出（通过/跳过/失败数与退出码，绝不挪用 `VERIFICATION.md` 历史计数冒充本轮实测）
   - [x] 核对 `backlog.md` 中所有并行 Wave（`S01` ∥ `S02`、`S03` ∥ `S04`、`S05` ∥ `S06`、`S08` ∥ `S09`）的写面与 [file-inventory.md](file-inventory.md) 及 [dependencies-and-flows.md](dependencies-and-flows.md) 完全一致、严格无交集
-  - [ ] `verifier` Stage 2 终检并通过双提交清洁度检查（`git status --short --branch`、`git log --oneline b4bcca2..HEAD`、`git diff --check b4bcca2..HEAD`）
+  - [x] `verifier` Stage 2 终检并通过双提交清洁度检查（已于 `Commit 2: 78ebdff` / `78ebdff335c14ae754146f73e18cf304714bb089` 本地提交：`11 files changed, 291 insertions(+), 167 deletions(-)`；`git status --short --branch`、`git log --oneline b4bcca2..HEAD`、`git diff --check b4bcca2..HEAD` 全通过）
+
+### Milestone `v1.1`（独立基线证据对账 `arch-baseline-static-import-evidence-v1`）
+
+- **目标**：在不改动任何产品代码、测试、夹具、`skill/*` 且零读取/零修改本地原仓（`0a63e0d`）与现役 `~/.hermes`/`~/.acpx` 的前提下，将独立采集的静态导入图（`baseline.Gz1vkd/python-imports.json`）、跨检出清点（`baseline.Gz1vkd/checkout-inventory.json`）与独立干净 `HOME` 基线实测状态完整回填至架构文档与切片门禁。
+- **对账实测记录**：
+  1. **静态导入图与 SCC 核查（`baseline.Gz1vkd/python-imports.json`）**：
+     - 统计范围：`19` 个顶层 Python 运行时模块，共 `63` 条唯一语法依赖边，分布于 `129` 个 `import` 行点位（`scope`: `Tracked top-level Python runtime modules. Syntactic imports include lazy/conditional; no dynamic resolution or JS.`）；
+     - `4` 个零内部依赖叶模块：`events`、`git_worktree`、`recovery`、`transport`；
+     - `2` 个强连通分量（SCC）：`bridge <-> release`（`SCC-1`）与 `acpx_backend/agy/agy_dynamic/agy_native/backends/oar_backend`（`SCC-2`）；
+     - **策略定位**：明确标记为 **人工核查优先级（human audit priority）**、**不是启动死循环（NOT startup deadlock）**（闭环回边均为函数作用域延迟导入 `bridge:1348,1350` / `acpx_backend:203,205` / `agy:166,168,173,175,181,183` / `backends:47,49` / `oar_backend:102,104` / `agy_native:2346,2348,2624,2626` 或定义后晚绑定 `agy_native:1724,1730`），且 **不自动纳入本批必改范围（NOT auto-scoped into immediate refactor batch）**（仅由 `S02`/`S08`/`S09` 按需显式执行，非 SCC 切片 `S01`/`S03`/`S04`/`S05`/`S06` 不必触碰 SCC 内部）。
+  2. **跨检出账面清点（`baseline.Gz1vkd/checkout-inventory.json`）**：
+     - `b4bcca2` (`public_commit` `b4bcca239e05ad0fa3e3ca6f18b2fa91f074da3e`, `141` 文件) vs `0a63e0d` (`local_commit` `0a63e0d0e94a284cf6e2177aa2db8e921d680ceb`, `121` 文件)：`68 same`、`52 different`（含 `15` 个运行时模块：`14` 个根 `.py` + `omp-extension.mjs`）、`21 only_public`（含 `git_worktree.py`、`oar_backend.py`、`oar-bridge.mjs`）、`1 only_local`（`PLAN.md`）；
+     - 严格仅作 **账面对账与 Pre-Integration Gate（accounting/reconciliation only）**，零访问、零修改本地原仓 `0a63e0d` 或现役状态。
+  3. **独立干净 `HOME` 基线状态与 `.hermes/cache/scratch` 依赖**：
+     - **预创建 `$HOME/.hermes/cache/scratch`**：Node 独立干净 `HOME` 基线实测通过 **`121 pass / 0 fail / 2 skip`**（总计 `123` 项，exit `0`）；
+     - **未预创建 `$HOME/.hermes/cache/scratch`（裸干净 `HOME`）**：`test_shared_prompt.cjs:185,485` 失败 **2** 项，Python 测试命中 **71 个 `FileNotFoundError`**（源于 `test_runner.py:34`、`test_updates.py:62` 及 opt-in `test_native_shared.py`、`test_native_skills.py` 硬编码依赖 `$HOME/.hermes/cache/scratch`；`VERIFICATION.md:473` 已显式写明 `mkdir -p "$HOME/.hermes/cache/scratch"` 而 `CONTRIBUTING.md:16` 遗漏该前置，已分别纳入 `S01` 与 `S07` 治理解耦）；
+     - **全量独立 Python 基线状态**：**仍在运行中（`在跑`，NOT claimed complete）**——独立干净 `HOME` 下的全量 Python `unittest discover` 尚在执行中，未产出最终通过/失败汇总，严禁宣称已完成或已全绿。
+- **`v1.1` 待办项**：
+  - [x] 在 `backlog.md`（Section B 导言 / `S01` / `S02` / `S07` / `S08` / `S09` / Section C Pre-Integration Gate）与本文件（`Milestone v1.1`）完成 `python-imports.json`、`checkout-inventory.json` 与干净 `HOME` 基线状态对齐 — 由 `@delta-backlog` 完成
+  - [ ] `@delta-verifier` 审计 5 份 `v1.1` 更新文档并本地提交 Commit 3（`architecture/ocs`）
 
 ### Commit 1 (`v0.1`) 与基线测试实测记录（Stage 2 已回填 `#13` 实测结果）
 
@@ -82,4 +102,4 @@
 - [x] **重复实现 vs 语义保真隔离**：将可归一的重复实现（3 处 `public` 投影、跨语言过滤表、4 处入口校验、SSH/Toolchain 拼装、`agy_native` 重复挽救）与必须保留的语义差异（`dialogue` vs `intervene`、`steer` vs `queue` vs `cancel+resume`、各类恢复/释放模式、Swarm vs Teamwork vs Dynamic）严格分列。
 - [x] **可执行切片与并行安全**：`S01`–`S10` 按 Low -> High 风险排序，均附齐 7 项必填属性与“源码 / 离线单测 / 合成或原生探针 / 宿主实装加载”四层分立验收标准，同 Wave 写面无重叠，兼容 `git_worktree.py` 与 `Store._check_writers`。
 - [x] **待决项显式挂起**：`D1`–`D6` 全部标记为 **`待确认`**，未越权替 PM/用户拍板（例如 `D1` `fs/*` cwd、`D2` OAR 收敛、`D3` V1 兼容期、`D5` 补丁退场、`D6` `SECURITY.md` 与 CI）。
-- [x] **Stage 2 (`v1.0`) 进展追踪与写面矩阵回填完成（`@backlog`）**：已记录 Commit 1 SHA 与 `@verifier` 实测基线数据，并完成全波次并行写面零交集矩阵；待 `@verifier` Stage 2 终检提交 Commit 2 后，即可在固定 `ONS` 提交到来时启动独立比对审查。
+- [x] **Stage 2 (`v1.0`) 进展追踪与写面矩阵回填完成（Commit 2: `78ebdff`）及 `v1.1` 独立基线证据对账完成（`@delta-backlog`）**：已记录 Commit 1 (`176e044`) 与 Commit 2 (`78ebdff335c14ae754146f73e18cf304714bb089`) 实测状态，并完成 `python-imports.json`、`checkout-inventory.json` 与干净 `HOME` 基线状态回填；待 `@delta-verifier` 提交 Commit 3 后继续推进后续 `ONS` 审查或全量 Python 基线收口回填。

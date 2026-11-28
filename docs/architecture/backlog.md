@@ -61,6 +61,18 @@
 
 ## B. 按风险排序的迭代切片任务池（`S01`–`S10`）与并行 Wave DAG
 
+### 静态导入基线与 SCC 核查边界（`python-imports.json` 对账）
+
+基于只读 AST 静态导入清点（`baseline.Gz1vkd/python-imports.json`，覆盖范围：`Tracked top-level Python runtime modules. Syntactic imports include lazy/conditional; no dynamic resolution or JS.`）：
+- **全局体量**：`19` 个顶层 Python 运行时模块，共 `63` 条唯一语法依赖边 `(module -> dep)`，分布于 `129` 个 AST `import` 行点位；另有 `4` 个零内部依赖叶模块（`events`、`git_worktree`、`recovery`、`transport`）。
+- **2 个强连通分量（SCC）**：
+  - `SCC-1`：`bridge <-> release`（`['bridge', 'release']`）；
+  - `SCC-2`：`acpx_backend` / `agy` / `agy_dynamic` / `agy_native` / `backends` / `oar_backend`（`['acpx_backend', 'agy', 'agy_dynamic', 'agy_native', 'backends', 'oar_backend']`）。
+- **明确边界声明（严禁误判）**：
+  1. **人工核查优先级（Human Audit Priorities）**：上述 2 个 SCC 仅标示跨模块边界核查与评审关注重点；
+  2. **不是启动死循环（Not Startup Import Deadlocks）**：全部闭环回边均为函数作用域延迟导入（`bridge:1348,1350`、`acpx_backend:203,205`、`agy:166,168,173,175,181,183`、`backends:47,49`、`oar_backend:102,104`、`agy_native:2346,2348,2624,2626`）或模块常量定义完成后的尾部晚绑定（`agy_native:1724,1730` -> `agy`），顶层模块加载期不存在循环阻塞；
+  3. **不自动把这些组作为本批必改范围（Not Automatically Forced Into Immediate Batch Edits）**：`S02`、`S08`、`S09` 仅在明确排期后按需执行（demand-driven / gated slices），而非 SCC 切片（`S01`、`S03`、`S04`、`S05`、`S06`）无需触碰任何 SCC 内部结构即可独立推进。
+
 ### Wave 并行调度 DAG（严格无重叠写面）
 
 ```mermaid
@@ -100,10 +112,10 @@ flowchart TD
 
 | Wave | 并行切片 | 实际可编辑 / 新建写面（Write Surface） | 只读契约 / 回归护栏引用（不写入，交叉对齐 `file-inventory.md` / `dependencies-and-flows.md`） | 跨 Wave / 冻结接口不变量 | 两两写面交集判定 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Wave 1** | `S01` ∥ `S02` | **`S01`**：`SECURITY.md`, `CONTRIBUTING.md`, `docs/configuration.md`, `docs/integrations.md`, `docs/usage.md`, `test_contract_parity.py`（新）, `.github/workflows/offline-checks.yml`（新，受 `D6` 门控）<br>**`S02`**：`contracts.py`（新）, `backends.py`, `agy.py`, `acpx_backend.py`, `oar_backend.py`, `updates.py`, `native_continuity.py`, `test_import_seams.py`（新） | **`S01`**：`plugin.yaml`, `git_worktree.py`, `codex-ssh.cjs`, `test_worktree_collab.py`, `test_codex_ssh.cjs`<br>**`S02`**：`__init__.py`, `collab.py`, `omp_bridge.py`, `release.py`, `bridge.py`, `skills.py`, `dashboard/plugin_api.py`, `test_backends.py`, `test_skills.py`, `test_skill_stage.cjs`, `test_native_skills.py`（剩余双模式导入样板与 `omp_bridge.py:9` 私有 `ContextVar` 迁移随下游所属切片清理） | `backends` 保留 `TurnResult` / `ModelSelectionError` / `EXPLICIT_BACKENDS` 兼容 re-export；三种 Python 加载模式保持兼容 | **`Write(S01) ∩ Write(S02) = ∅`** |
+| **Wave 1** | `S01` ∥ `S02` | **`S01`**：`SECURITY.md`, `CONTRIBUTING.md`, `docs/configuration.md`, `docs/integrations.md`, `docs/usage.md`, `test_contract_parity.py`（新）, `.github/workflows/offline-checks.yml`（新，受 `D6` 门控）<br>**`S02`**：`contracts.py`（新）, `backends.py`, `agy.py`, `acpx_backend.py`, `oar_backend.py`, `updates.py`, `native_continuity.py`, `test_import_seams.py`（新） | **`S01`**：`VERIFICATION.md`（参考 `:473` 对齐 `CONTRIBUTING.md:16`）, `plugin.yaml`, `git_worktree.py`, `codex-ssh.cjs`, `test_worktree_collab.py`, `test_codex_ssh.cjs`<br>**`S02`**：`__init__.py`, `collab.py`, `omp_bridge.py`, `release.py`, `bridge.py`, `skills.py`, `dashboard/plugin_api.py`, `test_backends.py`, `test_skills.py`, `test_skill_stage.cjs`, `test_native_skills.py`（剩余双模式导入样板与 `omp_bridge.py:9` 私有 `ContextVar` 迁移随下游所属切片清理） | `backends` 保留 `TurnResult` / `ModelSelectionError` / `EXPLICIT_BACKENDS` 兼容 re-export；三种 Python 加载模式保持兼容 | **`Write(S01) ∩ Write(S02) = ∅`** |
 | **Wave 2** | `S03` ∥ `S04` | **`S03`**：`projection.py`（新）, `__init__.py`, `collab.py`, `omp_bridge.py`, `recovery.py`, `test_projection.py`（新）<br>**`S04`**：`events.py`, `runner.py`, `omp-extension.mjs`, `fixtures/delivery_policy_golden.json`（新）, `test_reporting_timecheck.py`, `test_omp_extension.mjs` | **`S03`**：`bridge.py`（`Store`、`build_runtime_links`、`sanitize_label` 保持只读直至 `S09`）、`test_omp_bridge.py`、`test_recovery_card.py`、`test_recovery_status.py`、`test_safe_diagnostics.py`<br>**`S04`**：`acpx_backend.py`, `agy_dynamic.py`, `agy_native.py`（复用 `ReviewTracker` 延至 `S08`）、`test_runner.py`, `test_navigation_protocol.py`, `test_safe_diagnostics.py` | `Coordinator.public` / `Collaboration.public` / `HostBridge.public` 原签名不破坏；`Store.events` 全量入库零改动 | **`Write(S03) ∩ Write(S04) = ∅`** |
 | **Wave 3** | `S05` ∥ `S06` | **`S05`**：`ingress_schema.py`（新）, `fixtures/ingress_schema_golden.json`（新）, `__init__.py`, `collab.py`, `omp_bridge.py`, `omp-extension.mjs`, `test_ingress_schema.py`（新）, `test_omp_extension.mjs`<br>**`S06`**：`transport.py`, `updates.py`, `acpx_backend.py`, `agy.py`, `shared-prompt.cjs`, `release-backend.cjs`, `models.cjs`, `remote-client.cjs`, `remote-client.ps1`, `test_release_toolchain.py`, `test_shared_prompt.cjs`, `test_release_backend.cjs`, `test_remote_client.py` | **`S05`**：`test_omp_bridge.py`, `test_plugin.py`, `test_collab.py`, `test_writer_recovery.py`<br>**`S06`**：**`release.py`（延后至 `S09` 接入统一工具链 Seam）、`__init__.py`（延用 `transport.local_toolchain_env` 兼容签名）**、`oar-bridge.mjs`（延后至 `S10`）、`plugin.yaml`, `codex-ssh.cjs`, `test_native_release.py`, `test_native_shared.py`, `test_native_skills.py`, `test_native_agy.py`, `test_control_identity.cjs`, `test_models.cjs`, `test_codex_ssh.cjs`, `test_remote_client_ps.ps1`, `test_review_regressions.py` | **`S06` vs `S09` 写面边界**：`S06` 在 `transport.py` 建统一工具链 Seam 并保留 `local_toolchain_env(bin_dir)` 签名，在 `shared-prompt.cjs` 导出共享 registry helper；因此 `S06` 不触碰 `__init__.py` 或 `release.py` | **`Write(S05) ∩ Write(S06) = ∅`** |
-| **Wave 4** | `S07`（独占） | **`S07`**：`fixtures/*`（新建共享测试夹具如 `fixtures/harness.py`）、现有跨耦合 `test_*.py` 重锚去重（如 `test_review_findings.py`、`test_close_safety.py`、`test_c1_successor_close.py`、`test_old_session_lock.py`、`test_lost_runner_recovery.py`、`test_plugin.py`、`test_agy_native_owner.py`、`test_dispatch.py` 等） | 全 19 个根 `.py` 运行时模块、`*.cjs/.mjs/.ps1`、`dashboard/*`、`skill/*`、`docs/*` 全部零改动 | 禁止新建对运行时 `_` 私有符号导入；删除浅层重复测试前须由公开接口测试接管场景 | 单切片独占 Wave 4，无并写冲突 |
+| **Wave 4** | `S07`（独占） | **`S07`**：`fixtures/*`（新建共享测试夹具如 `fixtures/harness.py`）、现有跨耦合与隐式 `HOME` 依赖的 `test_*.py` 及 `test_shared_prompt.cjs`（如 `test_runner.py`、`test_updates.py`、`test_native_shared.py`、`test_native_skills.py`、`test_shared_prompt.cjs`、`test_review_findings.py`、`test_close_safety.py`、`test_c1_successor_close.py`、`test_old_session_lock.py`、`test_lost_runner_recovery.py`、`test_plugin.py`、`test_agy_native_owner.py`、`test_dispatch.py` 等） | 全 19 个根 `.py` 运行时模块、9 个运行期 `.cjs/.mjs/.ps1` 文件、`dashboard/*`、`skill/*`、`docs/*` 全部零改动 | 禁止新建对运行时 `_` 私有符号导入；消除裸干净 `HOME` 下 `$HOME/.hermes/cache/scratch` 隐式依赖；删除浅层重复测试前须由公开接口测试接管场景 | 单切片独占 Wave 4，无并写冲突 |
 | **Wave 5** | `S08` ∥ `S09` | **`S08`**：`agy_native.py`, `agy_dynamic.py`, `agy_native_rpc.py`（新）, `agy_native_reconcile.py`（新）, `agy_native_swarm.py`（新）, `agy_native_lifecycle.py`（新）, `test_agy_native_decomposition.py`（新）<br>**`S09`**：`bridge.py`, `release.py`, `recovery.py`, `native_continuity.py`, `fences.py`（可选新）, `test_store_fences.py`（新） | **`S08`**：`bridge.py` (`Store.native_*`)、`events.py` (`ReviewTracker`)、`test_swarm_thin.py`, `test_teamwork_thin.py`, `test_interruption_continuity.py`, `test_history_status_diagnostic.py`, `test_native_history_candidate.py`, `test_native_agy.py`<br>**`S09`**：`transport.py`（直接接入 `S06` 已建 Seam）、`dashboard/plugin_api.py`（只读加载契约）、`__init__.py`、`collab.py`、`omp_bridge.py`、`runner.py`、`test_bridge.py`, `test_release.py`, `test_release_workflow.py`, `test_reconcile.py`, `test_release_routes.py`, `test_runner.py`, `test_recovery_card.py` | 冻结 `Store.native_*` / `Store.oar_*`、`run_native` / `NativeOwner` 与 `dashboard/plugin_api.py` 签名；**`S09` 在 `release.py` 接入 `transport.py`（`S06`）工具链 Seam 并引入 `AcpxReleaseBackend`（保留 `NativeBackend = AcpxReleaseBackend` 兼容别名）** | **`Write(S08) ∩ Write(S09) = ∅`** |
 | **Wave 6** | `S10`（独占 / 门控） | **`S10`（按 `D1`–`D6` 子决策逐批解锁）**：`oar-bridge.mjs` + `fixtures/`（`D2` 剥离测试桩）、`compat/hermes-silence/*`（`D5` 解锁删除）、`backends.py` + `bridge.py` + `runner.py`（`D3`/`D4` 解锁简化 V1）、`models.cjs` + `skill/references/agy-models.md`（若薄壳退场） | 全仓 `test_*.py`、`test_*.cjs/.mjs`、`docs/integrations.md#运行时依赖闭包` 与真实宿主环境回归门禁 | 任一删除均须已有对应决策书面确认且前置宿主/原生探针完成 | 单切片（或按互斥子 PR 分批）独占 Wave 6 |
 
@@ -112,10 +124,12 @@ flowchart TD
 ### `S01`（Low）：Contract & Doc Parity Baseline + Drift Gate
 
 1. **风险等级与排序依据**：`Low`。纯文档对齐与只读静态门禁检查脚本，零运行时逻辑修改、零数据库结构变化、零执行后端副作用。作为全盘重构前的契约快照基线，必须最先确立以锁定漂移。
-2. **真实调用者与对外契约**：人类维护者、各发起端 AI（读取 `SKILL.md` / `docs/*.md`）、GitHub/本地门禁；必须保持 `skill/references/core-requirements.md` 唯一需求正本权威，并修复 `SECURITY.md:7` 与实际 `b4bcca2` 默认策略（`skip-permissions` / `native-skip`）间的事实漂移，显式标注当前无 `.github/workflows` CI（受 `D6` 决定是否在本片启用离线 workflow）。
-3. **基线（`b4bcca2` 现状与历史数据/契约兼容要求）**：当前 `SECURITY.md:7` 仍写 *"new AGY tasks default to persisted `agy_approval: approve-all`"*，与 `agy.py:132-137` 和 `acpx_backend.py:40` 的 `skip-permissions`/`native-skip` 默认值矛盾；仓库无自动化脚本核对 `collab.py`、`__init__.py:SCHEMA`、`omp-extension.mjs:actions/fields` 及文档链接一致性；历史 `tasks.sqlite3` 中缺少 `execution_policy` 的旧记录仍保持兼容，不得在文档中宣称自动扩权。
+2. **真实调用者与对外契约**：人类维护者、各发起端 AI（读取 `SKILL.md` / `docs/*.md`）、GitHub/本地门禁；必须保持 `skill/references/core-requirements.md` 唯一需求正本权威，并修复 `SECURITY.md:7` 与实际 `b4bcca2` 默认策略（`skip-permissions` / `native-skip`）间的事实漂移，显式标注当前无 `.github/workflows` CI（受 `D6` 决定是否在本片启用离线 workflow），同时对齐 [VERIFICATION.md:473](../../VERIFICATION.md#reproducing-local-tests) 与 [CONTRIBUTING.md:16](../../CONTRIBUTING.md#local-checks) 之间的干净 `HOME` `$HOME/.hermes/cache/scratch` 前置条件说明。
+3. **基线（`b4bcca2` 现状与历史数据/契约兼容要求）**：
+   - 当前 `SECURITY.md:7` 仍写 *"new AGY tasks default to persisted `agy_approval: approve-all`"*，与 `agy.py:132-137` 和 `acpx_backend.py:40` 的 `skip-permissions`/`native-skip` 默认值矛盾；仓库无自动化脚本核对 `collab.py`、`__init__.py:SCHEMA`、`omp-extension.mjs:actions/fields` 及文档链接一致性；历史 `tasks.sqlite3` 中缺少 `execution_policy` 的旧记录仍保持兼容，不得在文档中宣称自动扩权。
+   - **干净 `HOME` 临时目录前置不一致**：`VERIFICATION.md:473` 显式要求 `mkdir -p "$HOME/.hermes/cache/scratch"` 并设置 `TMPDIR="$HOME/.hermes/cache/scratch"`，而 `CONTRIBUTING.md:16` 直接运行 `python3 -B -m unittest discover -v` 却遗漏该目录前置。独立干净 `HOME` 基线实测表明：在**未预创建** `$HOME/.hermes/cache/scratch` 时，Python 测试命中 **71 个 `FileNotFoundError`**（波及 `test_runner.py:34`、`test_updates.py:62` 及 opt-in 的 `test_native_shared.py`、`test_native_skills.py`），`test_shared_prompt.cjs:185,485` 触发 **2 个 Node 失败**；而在**预创建** `.hermes/cache/scratch` 下，Node 全套通过（**`121 pass / 0 fail / 2 skip`**，共 `123` 项，exit `0`）。在 `S07` 让测试自身消除该隐式前置前，必须在 `S01` 对齐文档说明。
 4. **验证（精确 CLI/unittest/node 命令与预期结果）**：
-   - `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest -v test_contract_parity`（新增契约一致性单测：断言 `__init__.py:SCHEMA['parameters']['properties']['action']['enum']`、`omp_bridge.py` `allowed` 动作集、`omp-extension.mjs` `actions`/`fields`、`collab.py` argparse 子命令、`SECURITY.md` 默认策略陈述及所有 Markdown 相对链接均一致，预期全 PASS、exit 0）。
+   - `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest -v test_contract_parity`（新增契约一致性单测：断言 `__init__.py:SCHEMA['parameters']['properties']['action']['enum']`、`omp_bridge.py` `allowed` 动作集、`omp-extension.mjs` `actions`/`fields`、`collab.py` argparse 子命令、`SECURITY.md` 默认策略陈述、`CONTRIBUTING.md` 与 `VERIFICATION.md` 干净 `HOME` 前置一致，以及所有 Markdown 相对链接均一致，预期全 PASS、exit 0）。
    - `python3 -B collab.py --help && python3 -B collab.py start --help && python3 -B git_worktree.py --help`（预期 exit 0，输出与文档一致）。
    - `git diff --check`（预期 exit 0，无空白/冲突标记错误）。
 5. **回退方案**：单切片仅含文档修正与独立测试文件 `test_contract_parity.py`（及可选 workflow）；直接 `git revert` 该切片提交即无损回退，不影响任何运行时行为。
@@ -124,7 +138,7 @@ flowchart TD
    - **禁止触碰**：全部 19 个根 `.py` 运行时模块、9 个 `.cjs/.mjs/.ps1` 文件、`dashboard/*`、现有 58 个测试与 8 个夹具、`skill/*`。
    - **Wave 并发兼容性**：Wave 1 中与 `S02` 完全文件不交叠，可并行。
 7. **验收条件**：
-   - **源码**：`SECURITY.md:7` 准确区分新任务默认 `native-skip`/`skip-permissions` 与显式非 skip 兼容及旧任务不扩权；零规则正文从 `core-requirements.md` 复制粘贴，全部以相对路径/锚点引用；静态 parity 门禁覆盖动作集、字段集、默认策略与 Markdown 断链检查。
+   - **源码**：`SECURITY.md:7` 准确区分新任务默认 `native-skip`/`skip-permissions` 与显式非 skip 兼容及旧任务不扩权；`CONTRIBUTING.md:16` 与 `VERIFICATION.md:473` 对 `$HOME/.hermes/cache/scratch` / `TMPDIR` 干净 `HOME` 隔离前提对齐一致；零规则正文从 `core-requirements.md` 复制粘贴，全部以相对路径/锚点引用；静态 parity 门禁覆盖动作集、字段集、默认策略与 Markdown 断链检查。
    - **离线单测**：`test_contract_parity.py` 独立通过（exit 0），且 `git diff --check` 通过。
    - **合成或原生探针**：无需运行外部探针；`collab.py --help` / `git_worktree.py --help` 真实 CLI 帮助输出与检查一致。
    - **宿主实装加载**：不适用（本切片不部署插件、不重启 Hermes/OMP 宿主；显式记录 `b4bcca2` 已部署宿主仍需单独交付重载才刷新旧工具快照）。
@@ -133,10 +147,11 @@ flowchart TD
 
 ### `S02`（Low）：Internal Package Bootstrap & Import Seam Cleanup (`contracts.py`)
 
-1. **风险等级与排序依据**：`Low`。纯结构性模块边界解环重构，不改变任何外部业务逻辑、SQLite DDL、CLI 参数或跨语言消息格式。它是 `S03`/`S04`/`S06` 解耦的前提，因为当前 Python 模块存在多处静态/延迟双向导入环及 `dashboard/plugin_api.py` 脱离包名按文件加载时的脆弱性。
+1. **风险等级与排序依据**：`Low`。纯结构性模块边界解环重构，不改变任何外部业务逻辑、SQLite DDL、CLI 参数或跨语言消息格式。它是 `S03`/`S04`/`S06` 解耦的前提，因为当前 Python 模块存在多处静态/延迟双向导入环及 `dashboard/plugin_api.py` 脱离包名按文件加载时的脆弱性。根据 `python-imports.json`（`19` 模块 / `63` 语法边 / `129` 导入行点位 / `4` 零依赖叶模块），涉及的两组 SCC（`bridge <-> release` 与 `acpx_backend/agy/agy_dynamic/agy_native/backends/oar_backend`）属于**人工核查优先级**而非启动死循环，且**不自动纳入本批必改范围**——`S02` 仅在显式按需调度时执行，并只解开 `backends <-> acpx_backend / agy / oar_backend`。
 2. **真实调用者与对外契约**：`__init__.py`（以包 `callcli_plugin` 相对导入）、`collab.py`/`omp_bridge.py`/`runner.py`（以顶层脚本直接导入）、`dashboard/plugin_api.py`（以 `importlib.util.spec_from_file_location(..., submodule_search_locations=[_root])` 独立加载 `release.py`）、`test_plugin.py:load_plugin()`。必须 100% 保持三种加载模式（包导入、脚本直接导入、`importlib` 单文件加载）同时成立，不要求修改宿主加载方式或 `PYTHONPATH`。
 3. **基线（`b4bcca2` 现状与历史数据/契约兼容要求）**：
-   - 当前存在 5 组明确导入环：`backends.py <-> acpx_backend.py`、`backends.py <-> agy.py`（`AgyBackend.run/control` 回调 `backends.backend_for` 跳至 `OarBackend`）、`backends.py <-> oar_backend.py`、`agy.py <-> agy_native.py`、`bridge.py <-> release.py`（留至 `S09` 深拆）。
+   - `python-imports.json` 静态语法图覆盖 `19` 个顶层 Python 运行时模块、`63` 条边与 `129` 个导入点位，显示 `4` 个零内部依赖叶模块（`events`、`git_worktree`、`recovery`、`transport`）及 `2` 个 SCC：`SCC-1: ['bridge', 'release']`（留给 `S09` 按需处理）与 `SCC-2: ['acpx_backend', 'agy', 'agy_dynamic', 'agy_native', 'backends', 'oar_backend']`。
+   - `SCC-2` 中所有闭环回边均为函数内延迟导入或定义后晚绑定，**并非启动死循环**：`acpx_backend:203,205` -> `backends`、`agy:166,168,181,183` -> `backends`（`AgyBackend.run/control` 绕路回跳 `backend_for`）、`backends:47,49` -> `oar_backend`、`oar_backend:102,104` -> `backends`、`agy:173,175` -> `agy_native`、`agy_native:2346,2348,2624,2626` -> `backends`/`agy`/`agy_dynamic`，以及 `agy_native:1724,1730` -> `agy`（模块常量定义后导入）；其中 `agy <-> agy_native <-> agy_dynamic` 子环留给 `S08` 按需处理，非 SCC 切片（`S01`、`S03`、`S04`、`S05`、`S06`）无需触碰 SCC 内部。
    - 各模块反复手写 `try: from .x / except ImportError: from x` 样板，且 `omp_bridge.py:9` 直接从 `collab` 导入私有 `ContextVar`（`_polling`, `_wait_deadline`）。
    - `backends.TurnResult`、`ModelSelectionError`、`EXPLICIT_BACKENDS` 必须继续能从 `backends` 稳定导入（向后兼容 re-export），以免破坏已有调用方及未迁移测试。
 4. **验证（精确 CLI/unittest/node 命令与预期结果）**：
@@ -260,35 +275,36 @@ flowchart TD
 
 ### `S07`（Medium）：Test Suite Re-Anchoring to Public Module Interfaces ("Replace, Don't Layer")
 
-1. **风险等级与排序依据**：`Medium`。只改测试文件与测试夹具，不改生产代码，看似低风险；但因既有 58 个测试存在严重的 **`unittest` 子类继承重复计数**、**测试文件互导测试类/夹具** 与 **直接导入/Patch 生产私有 `_` 符号**，若粗暴删改会丢失关键回归保障。必须紧跟 `S02`–`S06` 公开 Seam 落地之后、在 `S08`/`S09` 大规模拆解内部实现之前完成重锚，真正实现 `DEEPENING.md` 的 *"The interface is the test surface — Replace, Don't Layer"*。
-2. **真实调用者与对外契约**：开发者本地回归门禁、独立审查与未来 CI；必须保留 100% 真实行为回归覆盖率（每一条既有行为场景在删除浅层/重复测试前均须由对应深化 **Module** 公开 **Interface** 测试接管），同时消除 `unittest discover` 下同一测试方法被子类重复执行导致的虚高计数。
+1. **风险等级与排序依据**：`Medium`。只改测试文件与测试夹具，不改生产代码，看似低风险；但因既有 58 个测试存在严重的 **`unittest` 子类继承重复计数**、**测试文件互导测试类/夹具**、**直接导入/Patch 生产私有 `_` 符号**，以及**在裸干净 `HOME` 下硬编码依赖 `$HOME/.hermes/cache/scratch`**（未预建即触发 71 个 Python `FileNotFoundError` 与 2 个 Node 失败），若粗暴删改会丢失关键回归保障。必须紧跟 `S02`–`S06` 公开 Seam 落地之后、在 `S08`/`S09` 大规模拆解内部实现之前完成重锚，真正实现 `DEEPENING.md` 的 *"The interface is the test surface — Replace, Don't Layer"*。
+2. **真实调用者与对外契约**：开发者本地回归门禁、独立审查与未来 CI；必须保留 100% 真实行为回归覆盖率（每一条既有行为场景在删除浅层/重复测试前均须由对应深化 **Module** 公开 **Interface** 测试接管），消除 `unittest discover` 下同一测试方法被子类重复执行导致的虚高计数，并确保所有离线 Python/Node 测试能在未预建 `.hermes/cache/scratch` 的裸干净 `HOME`（含只读 `HOME` / 仅设 `TMPDIR`）下直接自建临时目录并稳定通过。
 3. **基线（`b4bcca2` 现状与历史数据/契约兼容要求）**：
    - `test_review_findings.py:8,26` 继承 `SwarmThinTests` 与 `RecoveryStatusTests`，导致父类全套方法被 `unittest` 重复计数运行；
    - 跨测试文件类/夹具耦合严重（如 `test_close_safety.py`、`test_c1_successor_close.py`、`test_old_session_lock.py`、`test_review_release_only.py`、`test_controller.py`、`test_recovery_status.py`、`test_lost_runner_recovery.py`、`test_reconcile.py`、`test_release_initialization.py`、`test_native_release.py`、`test_native_ended_owner.py`、`test_native_continuity.py` 互相 import `test_native_ended_owner` / `test_plugin` / `test_release_workflow` / `test_swarm_thin` / `test_runner`）；
-   - 直接耦合内部实现细节：`test_agy_aliases.py:14` 导入 `backends._AGY_ALIASES`，`test_lost_runner_recovery.py:292` patch `recovery._runner_inactive`，`test_release_only.py:85` patch `facade._dispatch`，`test_plugin.py:385` 调 `store._save`，`test_agy_native_owner.py` 直接构造 `object.__new__(NativeOwner)` 并调用 `_callback` 及私有历史函数。
+   - 直接耦合内部实现细节：`test_agy_aliases.py:14` 导入 `backends._AGY_ALIASES`，`test_lost_runner_recovery.py:292` patch `recovery._runner_inactive`，`test_release_only.py:85` patch `facade._dispatch`，`test_plugin.py:385` 调 `store._save`，`test_agy_native_owner.py` 直接构造 `object.__new__(NativeOwner)` 并调用 `_callback` 及私有历史函数；
+   - **干净 `HOME` `$HOME/.hermes/cache/scratch` 隐式目录耦合**：`test_runner.py:34`、`test_updates.py:62`、`test_native_shared.py:14,60,129,160,245,308`、`test_native_skills.py:20,23` 及 `test_shared_prompt.cjs:185,485` 均硬编码 `$HOME/.hermes/cache/scratch` 作为临时目录父路径，且未自建目录或回退 `TMPDIR`。独立干净 `HOME` 基线观察到：未预先执行 `mkdir -p "$HOME/.hermes/cache/scratch"` 时，Python 测试抛出 **71 个 `FileNotFoundError`**，`test_shared_prompt.cjs` 失败 **2** 项；预建该目录后，Node 6 文件+严格释放集通过 **`121 pass / 0 fail / 2 skip`**（总计 `123` 项，exit `0`）。
 4. **验证（精确 CLI/unittest/node 命令与预期结果）**：
-   - `env -u RUN_NATIVE_AGY_TESTS -u RUN_NATIVE_ACPX_TESTS -u RUN_HERMES_RELEASE_TESTS PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -v`（记录去重后的唯一真实测试用例数 `N_unique`，确认 0 失败、0 意外 skip 增长、exit 0）。
-   - `node --test test_skill_stage.cjs test_shared_prompt.cjs test_models.cjs test_codex_ssh.cjs test_omp_extension.mjs test_control_identity.cjs && node test_release_backend.cjs`（全部通过，exit 0）。
-   - 静态扫描校验：`rg -n "^class .*\((?!unittest\.TestCase)" test_*.py` 确认不再有跨测试文件继承 `TestCase` 子类导致双倍计数；`rg -n "from (acpx_backend|agy|backends|bridge|collab|events|recovery|release|runner|skills|transport|updates) import .*_" test_*.py` 返回空（0 私有导入）。
+   - **裸干净 `HOME` 隔离验证**（不预先创建 `$HOME/.hermes/cache/scratch`）：
+     `clean_home=$(mktemp -d) && env -u RUN_NATIVE_AGY_TESTS -u RUN_NATIVE_ACPX_TESTS -u RUN_HERMES_RELEASE_TESTS HOME="$clean_home" PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -v && env HOME="$clean_home" node --test test_skill_stage.cjs test_shared_prompt.cjs test_models.cjs test_codex_ssh.cjs test_omp_extension.mjs test_control_identity.cjs && env HOME="$clean_home" node test_release_backend.cjs`（记录去重后的唯一真实测试用例数 `N_unique`，确认 0 `FileNotFoundError`、0 失败、0 意外 skip 增长、exit 0）。
+   - 静态扫描校验：`rg -n "^class .*\((?!unittest\.TestCase)" test_*.py` 确认不再有跨测试文件继承 `TestCase` 子类导致双倍计数；`rg -n "from (acpx_backend|agy|backends|bridge|collab|events|recovery|release|runner|skills|transport|updates) import .*_" test_*.py` 返回空（0 私有导入）；`rg -n "\.hermes/cache/scratch" test_*` 确认全部改为 `TMPDIR` 优先或自建目录 helper。
 5. **回退方案**：纯测试与夹具变更，可按单文件逐组推进并在任意问题时直接 `git revert` 恢复原测试套件。
 6. **独立并行写面**：
-   - **可编辑文件**：`fixtures/*`（可新增独立 Python 测试夹具支持模块如 `fixtures/harness.py`）、`test_*.py`（重锚 `test_review_findings.py`、`test_close_safety.py`、`test_c1_successor_close.py`、`test_old_session_lock.py`、`test_review_release_only.py`、`test_agy_aliases.py`、`test_lost_runner_recovery.py`、`test_release_only.py`、`test_plugin.py`、`test_agy.py`、`test_agy_native_owner.py` 等的公共夹具与公开 Seam 断言，淘汰 `S02`–`S06` 已合并的重复浅测试）。
-   - **禁止触碰**：全部 19 个根 `.py` 运行时模块、9 个 `.cjs/.mjs/.ps1` 文件、`dashboard/*`、`skill/*`、`docs/*`。
-   - **Wave 并发兼容性**：独占 Wave 4，确保为 Wave 5（`S08` ∥ `S09`）提供无内部耦合、可跨重构存活的测试基线。
+   - **可编辑文件**：`fixtures/*`（可新增独立 Python 测试夹具支持模块如 `fixtures/harness.py`）、`test_*.py`（含 `test_runner.py`、`test_updates.py`、`test_native_shared.py`、`test_native_skills.py` 以及重锚 `test_review_findings.py`、`test_close_safety.py`、`test_c1_successor_close.py`、`test_old_session_lock.py`、`test_review_release_only.py`、`test_agy_aliases.py`、`test_lost_runner_recovery.py`、`test_release_only.py`、`test_plugin.py`、`test_agy.py`、`test_agy_native_owner.py` 等的公共夹具与公开 Seam 断言，淘汰 `S02`–`S06` 已合并的重复浅测试）与 `test_shared_prompt.cjs`（修复 `:185,485` 裸干净 `HOME` 目录自建 / `TMPDIR` 隔离）。
+   - **禁止触碰**：全部 19 个根 `.py` 运行时模块、9 个运行期 `.cjs/.mjs/.ps1` 文件、`dashboard/*`、`skill/*`、`docs/*`。
+   - **Wave 并发兼容性**：独占 Wave 4，确保为 Wave 5（`S08` ∥ `S09`）提供无内部耦合、干净 `HOME` 自足、可跨重构存活的测试基线。
 7. **验收条件**：
-   - **源码**：零运行时代码变更；公共夹具抽入 `fixtures/`，消除测试文件之间的 `TestCase` 继承与类借用；明确区分真实独立场景数与历史运行计数。
-   - **离线单测**：全量离线 `unittest discover` 与全量 `node --test` + `node test_release_backend.cjs` 100% 通过（exit 0），且重构后不遗漏原有 RED/GREEN 边界用例（通过变更前/后等价场景映射表核对）。
-   - **合成或原生探针**：`RUN_NATIVE_ACPX_TESTS=1 python3 -B -m unittest -v test_native_shared test_native_release test_native_skills` 通过。
+   - **源码**：零运行时代码变更；公共夹具抽入 `fixtures/`，消除测试文件之间的 `TestCase` 继承与类借用；`test_runner.py:34`、`test_updates.py:62`、`test_native_shared.py`、`test_native_skills.py`、`test_shared_prompt.cjs:185,485` 均实现临时目录自建或严格遵循 `TMPDIR`，在无 `$HOME/.hermes/cache/scratch` 的裸干净 `HOME` 下零报错；明确区分真实独立场景数与历史运行计数。
+   - **离线单测**：裸干净 `HOME` 下全量离线 `unittest discover` 与全量 `node --test` + `node test_release_backend.cjs` 100% 通过（exit 0），且重构后不遗漏原有 RED/GREEN 边界用例（通过变更前/后等价场景映射表核对）。
+   - **合成或原生探针**：裸干净 `HOME` + `RUN_NATIVE_ACPX_TESTS=1 python3 -B -m unittest -v test_native_shared test_native_release test_native_skills` 通过（含 `test_native_skills.py:23` 失败证据目录自建父母目录）。
    - **宿主实装加载**：不适用（纯离线测试层治理）。
 
 ---
 
 ### `S08`（Medium-High）：`agy_native.py` (3,669 LOC) Internal Deep-Module Decomposition
 
-1. **风险等级与排序依据**：`Medium-High`。`agy_native.py` 单文件 3,669 行且包含 25+ 项极其精细的历史回放边界与并发抢跑守卫（inverted tool retry、`deferred_questions`、`blocker_interaction_seq`、`swarm` vs `teamwork`、`live` vs `degraded` 答案恢复、无强杀退出与原子卸载收尾），外加 `agy_dynamic.py` 对其 24 个公私符号（含 18 个 `_` 前缀内部函数）的紧耦合。拆解时哪怕细微改变帧解析或阻塞优先级顺序都可能引入微妙竞态回归，因此排在 `S07` 测试重锚完成之后。
+1. **风险等级与排序依据**：`Medium-High`。`agy_native.py` 单文件 3,669 行且包含 25+ 项极其精细的历史回放边界与并发抢跑守卫（inverted tool retry、`deferred_questions`、`blocker_interaction_seq`、`swarm` vs `teamwork`、`live` vs `degraded` 答案恢复、无强杀退出与原子卸载收尾），外加 `agy_dynamic.py` 对其 24 个公私符号（含 18 个 `_` 前缀内部函数）的紧耦合。在 `python-imports.json` 中，`agy` / `agy_native` / `agy_dynamic` 处于 `SCC-2`（`['acpx_backend', 'agy', 'agy_dynamic', 'agy_native', 'backends', 'oar_backend']`）内，其闭环回边（`agy:173,175`、`agy_native:2346,2348,2624,2626` 函数内延迟导入，以及 `agy_native:1724,1730` 定义后晚绑定导入）**不是启动死循环**，仅作为**人工核查优先级**且**不自动把该组作为本批必改范围**；`S08` 仅在显式按需调度到 Wave 5 时执行，排在 `S07` 测试重锚完成之后。
 2. **真实调用者与对外契约**：唯一运行时生产调用者为 `agy.AgyBackend.run` -> `agy_native.run_native(store, task, emit, policy)`；`agy_dynamic.py` 通过 `run_native` 注入共享 `NativeOwner` 与历史对账原语；测试保留 `agy_native.run_native`、`NativeOwner`、`ProtocolError` 及显式公开的回放契约。必须 100% 保持全部现有历史、Swarm、Teamwork、Dynamic、权限与取消行为，不改变任何 SQLite 字段或对外事件文本契约。
 3. **基线（`b4bcca2` 现状与历史数据/契约兼容要求）**：
-   - `agy_native.py` 内混杂 5 个正交子域，且内部与 `agy_dynamic.py` 存在多处明显重复：`snapshot`（822–855）与 `snapshot_tolerant`（858–920）约 80% 逻辑重叠；`agy_native.py` 行 3012–3221 与 `agy_dynamic.py` 行 461–581 重复实现降级片段挽救与答案恢复循环；`agy_native.py:2689-2698` 手写 600s review 而未复用 `events.ReviewTracker`；`agy_dynamic.py:8-42` 导入 24 个公私符号（含 18 个 `_` 前缀内部函数）。
+   - `agy_native.py` 内混杂 5 个正交子域，在 `python-imports.json` 中与 `agy`、`agy_dynamic` 共同构成 `SCC-2` 内部子环（回边均非顶层死循环），且内部与 `agy_dynamic.py` 存在多处明显重复：`snapshot`（822–855）与 `snapshot_tolerant`（858–920）约 80% 逻辑重叠；`agy_native.py` 行 3012–3221 与 `agy_dynamic.py` 行 461–581 重复实现降级片段挽救与答案恢复循环；`agy_native.py:2689-2698` 手写 600s review 而未复用 `events.ReviewTracker`；`agy_dynamic.py:8-42` 导入 24 个公私符号（含 18 个 `_` 前缀内部函数）。
    - 必须继续支持遗留无 `turn` 的首个空基线 envelope 归因兼容以及 V1/V2 既有关闭与 HOLD 诊断字段。
 4. **验证（精确 CLI/unittest/node 命令与预期结果）**：
    - `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest -v test_agy test_agy_aliases test_agy_dynamic test_agy_invalid_output test_agy_native_owner test_native_agy test_native_history_candidate test_interruption_continuity test_swarm_thin test_teamwork_thin test_history_status_diagnostic test_navigation_protocol test_reporting_timecheck`（预期全部 PASS、exit 0）。
@@ -299,7 +315,7 @@ flowchart TD
    - **禁止触碰**：`bridge.py`、`release.py`、`recovery.py`、`native_continuity.py`（均属 `S09`）、`__init__.py`/`collab.py`/`omp_bridge.py`/`acpx_backend.py`/`oar_backend.py`/已有 `test_*.py`。
    - **Wave 并发兼容性**：Wave 5 中与 `S09` **文件写面 100% 不重叠**；双方以冻结的 `Store.native_*` 接口签名与 `run_native` 签名为契约边界并行推进。
 7. **验收条件**：
-   - **源码**：`agy_native.py` 外部接口保持精简深模块形态，内部拆为 4 个单一职责私用子模块，原 `agy_native.py` 降至薄协调编排器（预计 < 700 LOC）；`snapshot` vs `snapshot_tolerant` 合并为参数化 `build_snapshot(..., tolerant=...)`；`agy_dynamic.py` 不再导入任何 `_` 私有函数，并消除重复的降级挽救与 600s review 循环（直接复用 `events.ReviewTracker`）。
+   - **源码**：`agy_native.py` 外部接口保持精简深模块形态，内部拆为 4 个单一职责私用子模块，原 `agy_native.py` 降至薄协调编排器（预计 < 700 LOC）；`snapshot` vs `snapshot_tolerant` 合并为参数化 `build_snapshot(..., tolerant=...)`；`agy_dynamic.py` 不再导入任何 `_` 私有函数，消除 `agy_native <-> agy_dynamic` 循环及重复的降级挽救与 600s review 循环（直接复用 `events.ReviewTracker`）。
    - **离线单测**：上述 13 个 AGY/Native/Swarm/Teamwork/Dynamic/Reporting 离线测试集与新增内部 Seam 单测全量通过（exit 0）。
    - **合成或原生探针**：`fixtures/agy_native_agent.py` 全合成 stdio ACP 回归全绿；如有授权原生短探针，确认不触发真实模型重跑亦无协议退化。
    - **宿主实装加载**：若后续部署更新后的插件/运行目录，必须将新建 `agy_native_*.py` 纳入 `docs/integrations.md#运行时依赖闭包` 清单，否则宿主热加载会因缺少内部子模块失败。
@@ -308,7 +324,7 @@ flowchart TD
 
 ### `S09`（High）：Store & Recovery State-Machine Separation (`bridge.py` + `release.py` + `recovery.py`)
 
-1. **风险等级与排序依据**：`High`。直接触及 SQLite 事务边界（`BEGIN IMMEDIATE`）、`Store._check_writers` 写互斥、`TurnFence` 与 `Release` 触发器（`release_fences` / `turn_fences` / `task_revisions` / `native_cleanup_receipts` / `oar_cleanup_receipts`）、`NativeStore` Schema 32 血缘隔离，以及单目标 dashboard `/release` 安全围栏。任何微小事务顺序偏差都可能导致 ABA 竞态、写锁误释放或触发器死锁，因此作为代码结构重构的最高风险片放在 Wave 5。
+1. **风险等级与排序依据**：`High`。直接触及 SQLite 事务边界（`BEGIN IMMEDIATE`）、`Store._check_writers` 写互斥、`TurnFence` 与 `Release` 触发器（`release_fences` / `turn_fences` / `task_revisions` / `native_cleanup_receipts` / `oar_cleanup_receipts`）、`NativeStore` Schema 32 血缘隔离，以及单目标 dashboard `/release` 安全围栏。在 `python-imports.json` 中，`bridge <-> release` 构成 `SCC-1`（`['bridge', 'release']`），其中 `bridge -> release` 回边（`bridge:1348,1350`）位于 `Store._finish_turn` 函数体内延迟导入，**不是启动死循环**；该 SCC 仅属**人工核查优先级**且**不自动作为本批必改范围**，仅在 Wave 5 显式按需调度 `S09` 时方予解环，作为代码结构重构的最高风险片执行。
 2. **真实调用者与对外契约**：`__init__.py`、`collab.py`、`omp_bridge.py`、`runner.py`、`dashboard/plugin_api.py`（`Release`, `NativeBackend`）、`acpx_backend.py`、`agy_native.py`、`oar_backend.py`。必须 100% 保持：
    - `tasks.sqlite3` 11 张表与全部 15 个 SQL 触发器向后兼容（特别是 `first-deployment` 禁止私自 drop 旧 `release_fences` 触发器体约定！）；
    - `dashboard/plugin_api.py` 构造函数不打开/不创建/不 `chmod` 数据库、只读 `GET /release/receipt` 在未初始化时返回 `{'state':'not_prepared'}`；
@@ -372,3 +388,16 @@ flowchart TD
 | `D4` | **`agy_swarm` 与 `agy_mode` 双字段持久化归一化** | **Option A**：外部 Schema 与参数继续同时兼容 `agy_swarm` 与 `agy_mode`（沿用既有冲突拒收）；内部在 `S09`/`S10` 收口为单一路由解析谓词（`single`/`swarm`/`teamwork`/`dynamic` + `backend`），新记录继续双写兼容直到 `D3` 窗口关闭。<br>**Option B**：直接废弃 `agy_swarm` 字段（会破坏仍持旧工具快照的运行中宿主与历史任务回溯）。 | **推荐 Option A**。 | `S05`, `S09`, `S10` | **待确认** |
 | `D5` | **未合入宿主补丁（`compat/hermes-silence` & SJ Jev `[SILENT]`）与 Gateway 重载边界** | **Option A**：保持 `compat/hermes-silence/`（锁定 `2bd378ed`）为纯可选外部补丁包，不合入 Call CLI 核心、不自动化修改或重启 gateway；待上游 Hermes 发行等价修复且本地完成真实重载验证后按 `README.md` 门控退场。<br>**Option B**：在 Call CLI 内置宿主源码状态探测器或长期背负跨版本补丁维护（扩大耦合且越权）。 | **推荐 Option A**。 | `S10` | **待确认** |
 | `D6` | **`SECURITY.md` 策略漂移同步与自动化离线 CI 启用** | **Option A**：在 `S01` 立即修正 `SECURITY.md:7`（对齐 `native-skip`/`skip-permissions` 默认与旧记录不扩权事实），并新增纯离线 `.github/workflows`（仅运行 stdlib `unittest`、`node --test`、`git diff --check` 与文档 parity 检查，零联网/模型开销）。<br>**Option B**：只修 `SECURITY.md`，暂不添加 `.github/workflows`（继续仅依赖人工本地执行）。 | **推荐 Option A**（需确认是否允许在公共仓启用 GitHub Actions）。 | `S01` | **待确认** |
+
+### Pre-Integration `0a63e0d` <-> `b4bcca2` Checkout Reconciliation Gate（整合前只读对账门禁）
+
+在任何重设计切片面向本地原仓（`0a63e0d`）、整合工作树或现役部署环境落地之前，必须先通过只读清单对账（来源：`baseline.Gz1vkd/checkout-inventory.json`，**纯账面核对 / accounting-only，严禁读取或修改本地原仓 `0a63e0d`、`integration`/`ons` 检出或现役 `~/.hermes`/`~/.acpx`**）：
+
+- **清点对比口径**：`public_commit` `b4bcca2` (`b4bcca239e05ad0fa3e3ca6f18b2fa91f074da3e`, `141` tracked 文件) vs `local_commit` `0a63e0d` (`0a63e0d0e94a284cf6e2177aa2db8e921d680ceb`, `121` tracked 文件)：
+  - **`68 same`**：两检出内容完全一致的文件；
+  - **`52 different`**：存在内容差异的文件，其中包含 **`15` 个运行时模块**（`14` 个根 `.py` 模块：`__init__.py`、`acpx_backend.py`、`agy.py`、`agy_dynamic.py`、`agy_native.py`、`backends.py`、`bridge.py`、`collab.py`、`events.py`、`native_continuity.py`、`omp_bridge.py`、`recovery.py`、`release.py`、`runner.py`，以及 `omp-extension.mjs`），外加 `fixtures/agy_native_agent.py`、`18` 份文档/技能/资源文件与 `18` 份测试文件；
+  - **`21 only_public`**：仅公开基线 `b4bcca2` 独有的文件，包含 **`3` 个运行时模块**（`git_worktree.py`、`oar_backend.py`、`oar-bridge.mjs`）、`fixtures/oar_agy_agent.py`、`9` 份测试文件与 `8` 份文档/资源文件；
+  - **`1 only_local`**：仅本地基线 `0a63e0d` 独有的文件（`PLAN.md`）。
+- **门禁阻断条件（Gate Rule）**：
+  1. 在 `architecture/ocs` 纯文档与独立公共基线分析阶段，所有工作严格停留在 `b4bcca2`（`141` 文件）与只读清单统计范围内，**不访问、不 diff、不修改**本地原仓 `0a63e0d` 或现役 `~/.hermes`/`~/.acpx`；
+  2. 任何未来切片（尤其是 `S08`、`S09`、`S10` 或面向现役宿主部署的分支合并）在触及本地/现役检出前，必须先依据上述 `52 different` + `21 only_public` + `1 only_local`（`PLAN.md`）清单完成逐项合入/保留/退场核对并获得明确书面放行，防止覆盖未整合本地工作或误删 `PLAN.md` / 私有候选定制。

@@ -18,6 +18,14 @@ Call CLI 同时存在三种 Python 导入形态，导致各模块之间形成隐
 
 ### 1.2 全量模块依赖矩阵（Python / Node / PowerShell / Compat）
 
+> **与静态 AST 基线 `python-imports.json` 对账摘要**（数据源：`../baseline.Gz1vkd/python-imports.json`，统计范围仅限 `b4bcca2` 全部 **`19`** 个顶层 Python 运行时模块；包含懒加载与条件导入，不含动态解析、`dashboard/plugin_api.py` 与 JS/MJS/PS1/compat 节点）：
+> - **边与位点规模**：共 **`63`** 条唯一语法 `(module -> dep)` 依赖边，分布在 **`129`** 个 AST 导入行位点（含 `try / except ImportError` 双模式导入分支）。
+> - **零内部依赖叶模块（4 个）**：`events`、`git_worktree`、`recovery`、`transport`（仅依赖 Python 标准库，无任何内部运行时导入）。
+> - **精确强连通分量（2 个 SCC）**：
+>   - **`SCC-1`**：`['bridge', 'release']`（对应第 1.4 节 `C5`）。
+>   - **`SCC-2`**：`['acpx_backend', 'agy', 'agy_dynamic', 'agy_native', 'backends', 'oar_backend']`（汇总第 1.4 节 `C1`–`C4` 及 `agy_dynamic -> acpx_backend`/`backends`、`oar_backend -> agy` 交叉边）。
+> - **与下表口径对齐**：下表在 `python-imports.json` 63 条边的基础上，进一步按“静态顶层导入 vs 函数内延迟导入 vs 跨进程/文件加载边界”拆解，并补齐 `dashboard/plugin_api.py`、9 个 JS/MJS/PS1 脚本与 `compat/hermes-silence/*`。
+
 下表严格区分 **静态顶层 `import` / `require`**、**动态函数内 `import`** 与 **子进程 / 文件加载边界**。
 
 | 源文件 | 静态顶层依赖 | 动态函数内 `import` | 子进程 / 文件加载 / 跨语言边界 |
@@ -32,7 +40,7 @@ Call CLI 同时存在三种 Python 导入形态，导致各模块之间形成隐
 | `backends.py` | `acpx_backend` (`AcpxBackend`, L11/14); `agy` (`AgyBackend`, L12/15) | `oar_backend.OarBackend` (`_oar_backend`, L47/49) | 无直接子进程；作为后端路由与启动字段归一注册表 |
 | `acpx_backend.py` | `events` (`EventDecoder`, `ReviewTracker`, L12/15); `transport` (`command`, `protocol_prompt`, L13/16); `skills` (`stage`, `guidance`, L18/20) | `backends.TurnResult` (`run`, L203/205); `updates.ensure_current`, `device_lock` (`run`, L221/223) | 1) `control()` 本地或经 `transport.command`（SSH）执行 `acpx` CLI，或在 Windows + `agent_argv` 时经 `node -e` stdin 加载 `shared-prompt.cjs`（L83-155）；<br>2) `transport()` 读取 `shared-prompt.cjs` 源码（L191）并经 `node -e` stdin 驱动 `run(options, prompt)`（L176-199） |
 | `agy.py` | `acpx_backend` (`AcpxBackend`, L8/10) | `backends.backend_for` (`run`, L166/168; `control`, L181/183); `agy_native.run_native` (`run`, L173/175) | 继承 `AcpxBackend` 处理单代理（`off`）；`oar` 转交 `backend_for(task)`；`agy_swarm=='native'` 转交 `agy_native.run_native` |
-| `agy_native.py` | `events` (`EventDecoder`, `safe_tool_id`, `safe_tool_name`, `safe_tool_kind`, L12/17); `transport` (`command`, `protocol_prompt`, L13/18); `skills` (`stage`, `guidance`, L14/19); `updates` (`device_lock`, L15/20); `agy` (`AGY_FATAL_LINE`, `BOARD_HINT_RE`, `is_standalone_incomplete_diagnostic`, L1724/1730) | `agy.AGY_FATAL_LINE`, `fatal_error` (`NativeOwner.request`, L102/104; `drain_pending`, L271/273); `backends.TurnResult` (`run_native`, L2346/2348); `updates.ensure_current` (L2350/2352); `agy.*` (L2354/2357); `agy_dynamic.run_dynamic` (`run_native`, L2624/2626) | `NativeOwner.__init__`（`agy_native.py:69-72`）经 `transport.command` 拉起 `agy acp --disable-telemetry [--dangerously-skip-permissions]` 子进程，通过 stdio 进行 ACP JSON-RPC 2.0 通信 |
+| `agy_native.py` | `events` (`EventDecoder`, `safe_tool_id`, `safe_tool_name`, `safe_tool_kind`, L12/17); `transport` (`command`, `protocol_prompt`, L13/18); `skills` (`stage`, `guidance`, L14/19); `updates` (`device_lock`, L15/20); `agy` (`AGY_FATAL_LINE`, `BOARD_HINT_RE`, `is_standalone_incomplete_diagnostic`, L1724/1730，定义后模块级后置导入) | `agy.AGY_FATAL_LINE`, `fatal_error` (`NativeOwner.request`, L102/104; `drain_pending`, L271/273); `backends.TurnResult` (`run_native`, L2346/2348); `updates.ensure_current` (L2350/2352); `agy.*` (L2354/2357); `agy_dynamic.run_dynamic` (`run_native`, L2624/2626) | `NativeOwner.__init__`（`agy_native.py:69-72`）经 `transport.command` 拉起 `agy acp --disable-telemetry [--dangerously-skip-permissions]` 子进程，通过 stdio 进行 ACP JSON-RPC 2.0 通信 |
 | `agy_dynamic.py` | `agy_native` (`ProtocolError`, `snapshot`, `snapshot_tolerant`, `additions`, `first_replay`, `pending_question` 及 18 个私有 `_` 前缀符号, L8-15/26-33); `events` (`EventDecoder`, `ReviewTracker`, `safe_tool_id`, L16/34); `transport` (`protocol_prompt`, L17/35); `skills` (`guidance`, L18/36); `backends` (`TurnResult`, L19/37); `acpx_backend` (`QUIET_NOTICE_SECONDS`, L20/38); `agy` (L21-24/39-42) | 无 | 复用 `agy_native.NativeOwner` 既有连接发送 `/run-workflow` 并校验 `run_workflow` `Script` SHA-256（无独立子进程） |
 | `oar_backend.py` | `agy` (`outcome_note`, `prompt_guidance`, L19/24); `events` (`EventDecoder`, L20/25); `skills` (`guidance`, `stage`, L21/26); `transport` (`protocol_prompt`, L22/27) | `backends.TurnResult` (`run`, L102/104) | `OarBackend.run`（`oar_backend.py:137-148`）携带 `CALL_CLI_OAR_DIST` 拉起 `node oar-bridge.mjs`，通过 NDJSON 行协议交互 |
 | `events.py` | 仅 Python 标准库（`re`, L2） | 无 | 无子进程；被 `runner.py`、`acpx_backend.py`、`agy_native.py`、`agy_dynamic.py`、`oar_backend.py` 复用 |
@@ -202,7 +210,20 @@ flowchart TD
 
 ### 1.4 循环依赖清单（Explicit Cycle Registry）
 
-#### A. 代码级 Python 模块导入循环（可通过 `S02` / `S08` / `S09` 消除）
+#### 0. 静态 AST 强连通分量（`SCC-1` / `SCC-2`）vs 启动期执行语义对账
+
+依据独立静态导入基线 `../baseline.Gz1vkd/python-imports.json`（`19` 个顶层 Python 运行时模块、`63` 条唯一语法 `(module -> dep)` 边、`129` 个 AST 导入行位点、`4` 个零依赖叶模块 `events` / `git_worktree` / `recovery` / `transport`），全仓语法导入图**仅存在精确 `2` 个强连通分量（Strongly Connected Components）**：
+
+| 静态 SCC 标识 | 强连通模块成员 | 对应下表细化环编号 | 闭环回边性质与精确 `file:line` 证据 | 启动期执行判定 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`SCC-1`** | `['bridge', 'release']` | **`C5`** | `release.py:14,17` 顶层导入 `bridge`；反向闭环边 **`bridge:1348,1350`**（`Store._finish_turn` 内 `auto_release` 分支导入 `release.release_resources`）为**函数级惰性导入** | **零启动导入死循环（非启动死循环）** |
+| **`SCC-2`** | `['acpx_backend', 'agy', 'agy_dynamic', 'agy_native', 'backends', 'oar_backend']` | **`C1`–`C4`** | 全部闭环回边均为**函数级惰性导入**或**定义后模块级后置导入**：<br>1) **`acpx_backend:203,205`**（`AcpxBackend.run` -> `backends.TurnResult`）；<br>2) **`agy:166,168`**（`AgyBackend.run` -> `backends.backend_for`）、**`agy:173,175`**（`AgyBackend.run` -> `agy_native.run_native`）、**`agy:181,183`**（`AgyBackend.control` -> `backends.backend_for`）；<br>3) **`backends:47,49`**（`_oar_backend` -> `oar_backend.OarBackend`）；<br>4) **`oar_backend:102,104`**（`OarBackend.run` -> `backends.TurnResult`）；<br>5) **`agy_native:2346,2348`**（`run_native` -> `backends.TurnResult`）、**`agy_native:2624,2626`**（`run_native` -> `agy_dynamic.run_dynamic`；且无任何模块在顶层导入 `agy_dynamic`），以及函数内 `102,104,271,273,2354,2357` -> `agy`；<br>6) **定义后模块级后置导入**：**`agy_native:1724`**（及 `except ImportError` 回退 `1730`）-> `agy`，位于 `NativeOwner`（L33）、`normalize`（L774）、`snapshot`（L822）等核心定义之后，且 `agy` 在模块顶层仅导入 `acpx_backend`（L8/10）、绝不导入 `agy_native` | **零启动导入死循环（非启动死循环）** |
+
+> **治理定位（人工核查优先级，非自动必改范围）**：
+> - **证明零启动死循环（非启动死循环）**：由于上述全部闭环回边均为函数作用域惰性导入或定义完成后的模块级后置导入，Python 模块启动导入顺序构成严格有向无环图（DAG），不存在启动期循环导入阻塞或 `ImportError` 死锁。
+> - **人工核查优先级（`人工核查优先级`），不自动作为本批改动范围（`不自动作为本批改动范围`）**：`SCC-1` 与 `SCC-2` 仅用于指导人工架构审阅与边界回归核查优先级；**不得因为 AST 存在 SCC 就自动强制纳入本批重构改动范围**。其解环动作仅在按需触发且经过波次门控的切片 [`S02`](backlog.md#s02lowinternal-package-bootstrap--import-seam-cleanup-contractspy)、[`S08`](backlog.md#s08medium-highagy_nativepy-3669-loc-internal-deep-module-decomposition) 与 [`S09`](backlog.md#s09highstore--recovery-state-machine-separation-bridgepy--releasepy--recoverypy) 中分批实施。
+
+#### A. 代码级 Python 模块导入环明细（按需在 `S02` / `S08` / `S09` 解环）
 
 | 循环编号 | 涉及模块与方向 | 精确 `file:line` 证据 | 成因与架构处置（`S02`/`S08`/`S09`） |
 | :--- | :--- | :--- | :--- |
@@ -366,7 +387,9 @@ flowchart TD
 
 ### 4.3 演化前后接缝迁移映射表 (Before -> Slice -> After Seam Transition)
 
-下表将表 A 全部 6 类重复实现与第 1.4 节 `C1`–`C5` 循环依赖直接映射至 [backlog.md](backlog.md#b-按风险排序的迭代切片任务池s01s10与并行-wave-dag) 中的具体切片 `S01`–`S10`，并明确 `S06` 与 `S09` 对 `release.py` 的无冲突写面边界：
+下表将表 A 全部 6 类重复实现与第 1.4 节 `C1`–`C5` 循环依赖（即静态 AST 盘点中的 `SCC-1: ['bridge', 'release']` 与 `SCC-2: ['acpx_backend', 'agy', 'agy_dynamic', 'agy_native', 'backends', 'oar_backend']`）直接映射至 [backlog.md](backlog.md#b-按风险排序的迭代切片任务池s01s10与并行-wave-dag) 中的具体切片 `S01`–`S10`，并明确 `S06` 与 `S09` 对 `release.py` 的无冲突写面边界：
+
+> **SCC 切片准入口径**：`SCC-1` 与 `SCC-2` 在本映射表中仅作**人工核查优先级（`人工核查优先级`）与边界验证索引**——所有闭环回边均为函数内惰性导入或定义后模块级导入，**非启动死循环**，亦**不自动作为本批改动范围**；仅当对应切片 `S02` / `S08` / `S09` 按需批准启动时才执行解环。
 
 | 迁移对象（表 A 重复项 / 循环 `C1`–`C5`） | 基线现状（Before，`b4bcca2`） | 执行切片 | 目标深模块 / 接缝形态（After） | 保留边界 / 门控说明 |
 | :--- | :--- | :--- | :--- | :--- |
