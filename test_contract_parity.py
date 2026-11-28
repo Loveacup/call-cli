@@ -134,3 +134,15 @@ class ReadOnlyActionSourceTests(unittest.TestCase):
         for name in ('collab.py', 'omp_bridge.py', 'native_continuity.py', 'bridge.py'):
             expected = 1 if name == 'bridge.py' else 0
             self.assertEqual(_read(name).count(literal), expected, f'{name} redeclares the read-only action set')
+
+
+class SharedStateSetTests(unittest.TestCase):
+    """The active-task state set is declared once and reused by every entry point."""
+
+    def test_active_states_are_declared_once(self):
+        from bridge import ACTIVE_STATES
+        self.assertEqual(ACTIVE_STATES, frozenset({'queued', 'running', 'cancelling'}))
+        literal = "{'queued', 'running', 'cancelling'}"
+        for name in ('collab.py', 'omp_bridge.py', 'native_continuity.py', 'bridge.py'):
+            expected = 1 if name == 'bridge.py' else 0
+            self.assertEqual(_read(name).count(literal), expected, f'{name} redeclares the active state set')

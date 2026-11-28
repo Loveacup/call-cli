@@ -354,6 +354,10 @@ class TurnFence:
 # read-only mode from this one set so a new read action cannot be missed in one host.
 READ_ONLY_ACTIONS = frozenset({'list', 'status', 'events', 'recovery_status'})
 
+# States in which a task still occupies its write hold. Waiting loops keep polling
+# and uncertain dispatch receipts are fenced; both must agree on this set.
+ACTIVE_STATES = frozenset({'queued', 'running', 'cancelling'})
+
 
 class Store:
     read_only = False
@@ -551,7 +555,7 @@ class Store:
                     and task['turn'] == turn and task.get('launch_id') == launch_id):
                 if process_id is not None:
                     task['process_id'] = process_id
-                elif task['state'] in {'queued', 'running', 'cancelling'}:
+                elif task['state'] in ACTIVE_STATES:
                     # A missing dispatch receipt is uncertain, never permission to replay.
                     self._target_commands(task, 'target_unknown')
                     task['state'] = 'unknown'

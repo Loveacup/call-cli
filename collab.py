@@ -11,7 +11,8 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from bridge import Store, Origin, build_origin_context, build_runtime_links, project_public_task, READ_ONLY_ACTIONS
+from bridge import (Store, Origin, build_origin_context, build_runtime_links, project_public_task,
+                    READ_ONLY_ACTIONS, ACTIVE_STATES)
 from runner import control as runner_control
 from updates import device_lock
 from backends import BACKENDS, ModelSelectionError, prepare_start
@@ -242,7 +243,7 @@ class Collaboration:
                         if 'locked' not in str(read_exc):
                             raise
                 remaining = deadline-time.monotonic()
-                if busy or events or task['state'] not in {'queued', 'running', 'cancelling'} or remaining <= 0:
+                if busy or events or task['state'] not in ACTIVE_STATES or remaining <= 0:
                     return dict(task=task, events=events, after=events[-1]['seq'] if events else after, busy=busy)
                 time.sleep(min(.05, remaining))
         finally:
