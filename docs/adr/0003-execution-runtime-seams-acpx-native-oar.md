@@ -12,7 +12,7 @@
 
 同时存在三项跨切片结构问题：**命名误导**（`release.py:924` 与 `dashboard/plugin_api.py:24` 将 ACPX 释放适配器命名为 `NativeBackend`）、**工具链重复探测**（`acpx_backend.py`、`updates.py`、`release.py`、`shared-prompt.cjs` 分散拼装 Node/npm/ACPX 环境）与**路由字段冗余**（`agy_swarm` 与 `agy_mode` 双字段，见 [ARCHITECTURE.md#维度-9命名边界与词汇表](../ARCHITECTURE.md#维度-9命名边界与词汇表)）。
 
-在用户就 `D1`（ACPX `fs/*` cwd 子树限制：Option A 接受限制 vs Option B 推动上游/替换 in-process ACP）与 `D2`（OAR vs ACPX+NativeOwner 长期收敛路线）拍板之前，我们决定：**以 `backends.py` 为稳定 `Seam` 保持三适配器并存与互不回退（fail-closed）**；优先在 `S06` 收口传输与工具链/argv 解析，并保留 `NativeBackend` 兼容导出；将运行时淘汰与 `agy_swarm`/`agy_mode` 合并（`D4`）延后至 `S10` 门控切片。
+在用户就 `D1`（ACPX `fs/*` cwd 子树限制：Option A 接受限制 vs Option B 推动上游/替换 in-process ACP）与 `D2`（OAR vs ACPX+NativeOwner 长期收敛路线）拍板之前，我们决定：**以 `backends.py` 为稳定 `Seam` 保持三适配器并存与互不回退（fail-closed）**；在 `S06` 先于 `transport.py` 与 `shared-prompt.cjs` 收口工具链与 ACPX registry 装配（暂不触碰 `release.py`），在 `S09` 再将 `release.py` 接入统一工具链 Seam 并引入 `AcpxReleaseBackend` 与 `NativeBackend` 兼容别名；将运行时淘汰、剥离 `oar-bridge.mjs` 内联 `buildScriptedTurnHandler` 测试桩、评估 `models.cjs`（17 行浅壳）以及 `agy_swarm`/`agy_mode` 合并（`D4`）延后至 `S10` 门控切片。
 
 ## Considered Options
 

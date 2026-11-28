@@ -22,33 +22,39 @@
 
 ## 2. 里程碑追踪：`v0.1` 可用初版 vs `v1.0` 完整全图
 
-### Milestone `v0.1`（Stage 1 — 可用初版，目标 Commit 1）
+### Milestone `v0.1`（Stage 1 — 可用初版，已提交 Commit 1: `176e044`）
 
 - **目标**：建立全仓单入口架构文档、5 份核心 ADR、141/141 文件清册、静态/动态依赖与跨语言数据流、Deletion Test 与 `S01`–`S10` 可执行切片池，并通过 `verifier` 只读静态与基础测试门禁提交 Commit 1。
 - **交付清单**：
   - [x] `docs/architecture/backlog.md`（Deletion Test 去留矩阵、`S01`–`S10` 全 7 项字段、Wave 并行 DAG、`D1`–`D6`）— 由 `@backlog` 完成
   - [x] `docs/architecture/progress.md`（本进度追踪文件）— 由 `@backlog` 完成
-  - [ ] `docs/architecture/file-inventory.md`（141/141 tracked 文件精确清册）— `@inventory` 并行交付中
-  - [ ] `docs/architecture/dependencies-and-flows.md`（实际依赖矩阵、循环清单、状态所有权、7 入口/4 后端数据流、重复 vs 语义差异）— `@flows` 并行交付中
-  - [ ] `ROADMAP.md` 最小入口扩写、`docs/ARCHITECTURE.md`（12 维度 + N/A 证据）及 `docs/adr/README.md`、`0001`–`0005` — `@spec` 并行交付中
-  - [ ] `verifier` Stage 1 门禁校验与 Commit 1 本地提交（SHA 与本轮实测基线测试输出将在 `[stage1-committed]` 后回填至 Stage 2）
+  - [x] `docs/architecture/file-inventory.md`（141/141 tracked 文件精确清册）— 由 `@inventory` 完成
+  - [x] `docs/architecture/dependencies-and-flows.md`（实际依赖矩阵、循环清单、状态所有权、7 入口/4 后端数据流、重复 vs 语义差异）— 由 `@flows` 完成
+  - [x] `ROADMAP.md` 最小入口扩写、`docs/ARCHITECTURE.md`（12 维度 + N/A 证据）及 `docs/adr/README.md`、`0001`–`0005` — 由 `@spec` 完成
+  - [x] `verifier` Stage 1 门禁校验与 Commit 1 本地提交（已于 `176e044141f535946da66c84aa3b200efc805ccc` 提交，精确结果见下）
 
 ### Milestone `v1.0`（Stage 2 — 完整全图，目标 Commit 2）
 
 - **目标**：全文档交叉对齐精确行号、符号级接口注释、测试覆盖与重复计数揭示、`file-inventory.md` ↔ `dependencies-and-flows.md` ↔ `backlog.md` 并行写面校验、记录 Commit 1 SHA 与 `verifier` 实测基线测试输出，并提交 Commit 2。
 - **Stage 2 待办项**：
-  - [ ] 记录 Commit 1 (`v0.1`) 完整 SHA 与 `git show --stat` 摘要
-  - [ ] 逐字记录 `verifier` 在 `b4bcca2` 实测的 Python 与 Node 基线测试输出（通过/跳过/失败数与退出码，绝不挪用 `VERIFICATION.md` 历史计数冒充本轮实测）
-  - [ ] 核对 `backlog.md` 中所有并行 Wave（`S01` ∥ `S02`、`S03` ∥ `S04`、`S05` ∥ `S06`、`S08` ∥ `S09`）的写面与 `file-inventory.md` 及 `dependencies-and-flows.md` 完全一致、严格无交集
+  - [x] 记录 Commit 1 (`v0.1`) 完整 SHA 与 `git show --stat` 摘要
+  - [x] 逐字记录 `verifier` 在 `b4bcca2` 实测的 Python 与 Node 基线测试输出（通过/跳过/失败数与退出码，绝不挪用 `VERIFICATION.md` 历史计数冒充本轮实测）
+  - [x] 核对 `backlog.md` 中所有并行 Wave（`S01` ∥ `S02`、`S03` ∥ `S04`、`S05` ∥ `S06`、`S08` ∥ `S09`）的写面与 [file-inventory.md](file-inventory.md) 及 [dependencies-and-flows.md](dependencies-and-flows.md) 完全一致、严格无交集
   - [ ] `verifier` Stage 2 终检并通过双提交清洁度检查（`git status --short --branch`、`git log --oneline b4bcca2..HEAD`、`git diff --check b4bcca2..HEAD`）
 
-### 基线测试实测记录（待 Stage 2 回填）
+### Commit 1 (`v0.1`) 与基线测试实测记录（Stage 2 已回填 `#13` 实测结果）
 
-> **Stage 1 状态说明**：`@verifier` 正在并行执行只读基线检查（Node 6 文件测试 + `test_release_backend.cjs` + Python 6 组基础回归）。在收到 `@coordinator [stage1-committed]` 公布精确观察结果前，本节保留占位记录，绝不预先编造或外推任何通过数字：
-> - **Commit 1 (`v0.1`) SHA**：*待 Stage 1 提交后回填*
-> - **Node 基线检查**：*待 `@verifier` 实测后回填*
-> - **Python 基础回归**：*待 `@verifier` 实测后回填*
-> - **未运行项（显式范围限制）**：`test_remote_client_ps.ps1`（本机无 `pwsh`/Windows）、需外部环境变量的原生探针（`RUN_NATIVE_ACPX_TESTS=1`、`RUN_NATIVE_AGY_TESTS=1`、`CALL_CLI_OAR_TEST_DIST`）及真实付费模型端到端调用。
+> **说明**：以下所有数字均为 Commit 1（`#13`，`@verifier [stage1-committed]`）在本机 `architecture/ocs` 工作树上的实际观察输出，并与未运行项严格区隔。
+> - **Commit 1 (`v0.1`)**：短 SHA `176e044` | 完整 SHA `176e044141f535946da66c84aa3b200efc805ccc` | 父基线 `b4bcca239e05ad0fa3e3ca6f18b2fa91f074da3e`
+> - **`git show --stat HEAD` 摘要**：`12 files changed, 1421 insertions(+)`（`ROADMAP.md` `+10`、`docs/ARCHITECTURE.md` `+275`、`docs/adr/README.md` `+11`、`0001`–`0005` 分别为 `+19`/`+19`/`+25`/`+21`/`+30`、`docs/architecture/backlog.md` `+359`、`dependencies-and-flows.md` `+351`、`file-inventory.md` `+222`、`progress.md` `+79`）
+> - **本机工具链基线（`#13`）**：`Python 3.15.2`、`Node v26.13.0`
+> - **Node 6 文件单元测试（`node --test test_skill_stage.cjs test_shared_prompt.cjs test_models.cjs test_codex_ssh.cjs test_omp_extension.mjs test_control_identity.cjs`）**：exit `0`（`tests 122`、`pass 120`、`fail 0`、`cancelled 0`、`skipped 2`、`todo 0`、`duration_ms 6763.218791`；其中 2 项条件跳过来自 `test_control_identity.cjs` 未启用 `RUN_NATIVE_ACPX_TESTS=1`）
+> - **Node 严格释放证明（`node test_release_backend.cjs`）**：exit `0`（输出 `STRICT_NATIVE_RELEASE_PROOF_OK`）
+> - **Python 6 组基础回归（`PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest test_backends test_agy_aliases test_updates test_skills test_safe_diagnostics test_recovery_status`）**：exit `0`（`Ran 50 tests in 28.569s`，`OK`）
+> - **未运行项（显式范围限制，绝不视为已通过）**：
+>   - `test_remote_client_ps.ps1`（本机 macOS 无 `pwsh` / Windows PowerShell 运行时）
+>   - 需外部环境变量与隔离原生条件的探针套：`RUN_NATIVE_ACPX_TESTS=1`（`test_native_shared`、`test_native_release`、`test_native_skills` 及 `test_control_identity.cjs` 中 2 项跳过用例）、`RUN_NATIVE_AGY_TESTS=1`（`test_native_agy` 原生部分）、`CALL_CLI_OAR_TEST_DIST`（`test_oar_coexist`）、`RUN_HERMES_RELEASE_TESTS=1`（`test_release_routes`）
+>   - 全仓其余离线 `unittest discover` 用例（Stage 1 仅执行上述 6 组基础回归，未执行全仓 50 份 `.py` 测试发现）及真实付费模型 / 已部署线上 Hermes・OMP 宿主实装加载读回。
 
 ---
 
@@ -76,4 +82,4 @@
 - [x] **重复实现 vs 语义保真隔离**：将可归一的重复实现（3 处 `public` 投影、跨语言过滤表、4 处入口校验、SSH/Toolchain 拼装、`agy_native` 重复挽救）与必须保留的语义差异（`dialogue` vs `intervene`、`steer` vs `queue` vs `cancel+resume`、各类恢复/释放模式、Swarm vs Teamwork vs Dynamic）严格分列。
 - [x] **可执行切片与并行安全**：`S01`–`S10` 按 Low -> High 风险排序，均附齐 7 项必填属性与“源码 / 离线单测 / 合成或原生探针 / 宿主实装加载”四层分立验收标准，同 Wave 写面无重叠，兼容 `git_worktree.py` 与 `Store._check_writers`。
 - [x] **待决项显式挂起**：`D1`–`D6` 全部标记为 **`待确认`**，未越权替 PM/用户拍板（例如 `D1` `fs/*` cwd、`D2` OAR 收敛、`D3` V1 兼容期、`D5` 补丁退场、`D6` `SECURITY.md` 与 CI）。
-- [ ] **待完成（Stage 2 + ONS 对接）**：回填 Commit 1 SHA 与 `@verifier` 实测基线数据，完成全文件交叉链接核验（Commit 2）后，待固定 `ONS` 提交到来时即可启动独立比对审查。
+- [x] **Stage 2 (`v1.0`) 进展追踪与写面矩阵回填完成（`@backlog`）**：已记录 Commit 1 SHA 与 `@verifier` 实测基线数据，并完成全波次并行写面零交集矩阵；待 `@verifier` Stage 2 终检提交 Commit 2 后，即可在固定 `ONS` 提交到来时启动独立比对审查。

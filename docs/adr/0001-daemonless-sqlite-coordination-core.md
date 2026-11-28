@@ -14,6 +14,6 @@ Call CLI 需要在 Hermes、OMP、Codex、Pi 与跨设备 SSH 之间协调长运
 
 ## Consequences
 
-- **杠杆与局部性**：协调状态、事件游标 `seq`、命令幂等记录与恢复围栏集中在单一 `tasks.sqlite3` 事务边界内，7 类宿主入口无需独立状态同步服务。
+- **杠杆与局部性**：协调状态、事件游标 `seq`、命令幂等记录与恢复围栏集中在单一 `tasks.sqlite3`（11 张表、15 个 triggers，见 [dependencies-and-flows.md#21-sqlite-taskssqlite3-表触发器与读写隔离边界](../architecture/dependencies-and-flows.md#21-sqlite-taskssqlite3-表触发器与读写隔离边界)）事务边界内，7 类宿主入口无需独立状态同步服务。
 - **约束与代价**：协调主机必须为支持 `fcntl` 的 POSIX 环境（Windows 仅通过 `remote-client.ps1`/`codex-ssh.cjs` 作发起或执行端，[docs/configuration.md:43](../configuration.md#L43)）；`runner.py` 异常消失后需要两步恢复（`settle_lost_runner` + `release_only`）。
 - **历史兼容未决项（`D3`）**：V1 历史任务记录缺少 `continuation_version`、`execution_policy`、`needs_session`、`acpx_created`、`session_creation_attempted` 等字段，当前代码靠零碎防御分支保留读回；何时设只读迁移与退场窗口留待 `D3` 确认后在 `S09`/`S10` 落地。

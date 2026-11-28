@@ -13,11 +13,11 @@
 5. 取消清理、会话卸载与原生回执提交（`cancel_cleanup`, `unload`, `native_cleanup_commit`：`2380-2504`）；
 6. 外部入口协调循环 `run_native`（`2344-3669`）。
 
-更严重的是，`agy_dynamic.py:8-15` 直接导入了 `agy_native.py` 的 **19 个下划线私有符号**，使内部历史对账算法的任何重构都会立刻击穿 Dynamic 模式。
+更严重的是，`agy_dynamic.py:8-15` 直接导入了 `agy_native.py` 的 **24 个公私符号（含 18 个 `_` 前缀私有符号）**，并重复实现了 `ReviewTracker` 缺失循环与降级挽救逻辑（`agy_dynamic.py:461-581`），使内部历史对账算法的任何重构都会立刻击穿 Dynamic 模式。
 
 因此我们决定在 `S08` 按 `codebase-design` 原则对 `agy_native.py` 实施**内部深模块拆解（保持 `run_native` 与 `run_dynamic` 对外 `Interface` 不变）**：
-- 抽出显式、可测试的内部历史对账深模块（封装严格前向对比、重试流拼接与降级打捞，仅暴露结构化 `ReconcileResult` 与 `HistoryDiagnostic`，消除跨模块下划线导入）；
-- 将 `NativeOwner`（ACP 协议连接/权限/目录选择）、模式策略引擎（Swarm/Teamwork vs Dynamic）与问题/对话边界状态机清晰隔离。
+- 内部拆解为 4 个单一职责私有子模块（`agy_native_rpc.py`、`agy_native_reconcile.py`、`agy_native_swarm.py`、`agy_native_lifecycle.py`），原 `agy_native.py` 降至薄编排协调器；
+- 将 `snapshot`/`snapshot_tolerant` 合并为参数化原语，统一 live 与降级答案挽救并复用 `events.ReviewTracker`，对外仅暴露结构化对账接口以彻底消除跨模块 `_` 私有符号导入。
 
 ## Considered Options
 
@@ -27,4 +27,4 @@
 ## Consequences
 
 - **外部零破坏、内部高内聚**：`AgyBackend.run` -> `run_native` / `run_dynamic` 接缝保持稳定，`Store` 与测试不必理解内部打捞分支细节。
-- **跨模块清理**：`agy_dynamic.py` 从直接依赖 19 个私有符号转为消费显式历史对账公开内部接口；配合 `S07` 将 `test_agy_native_owner.py`（2,823 行）与 `test_native_history_candidate.py`（1,662 行）重锚至清晰模块接口（Replace, Don't Layer）。
+- **跨模块清理**：`agy_dynamic.py` 从直接依赖 24 个公私符号（含 18 个 `_` 私有函数）转为消费显式历史对账内部接口；配合 `S07` 将 `test_agy_native_owner.py`（2,823 行）与 `test_native_history_candidate.py`（1,662 行）重锚至清晰模块接口（Replace, Don't Layer）。

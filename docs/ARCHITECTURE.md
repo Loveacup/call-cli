@@ -1,6 +1,6 @@
 # Call CLI 架构规范（OCS 分支唯一架构入口）
 
-> **基线标识**：分支 `architecture/ocs` · Git 基线 `b4bcca2`（141 个追踪文件，50,624 行代码/文档资产） · 架构词汇遵循 `codebase-design`（`Module`/模块、`Interface`/接口、`Seam`/接缝、`Adapter`/适配器、`Depth`/深度、`Leverage`/杠杆、`Locality`/局部性）。
+> **基线标识**：分支 `architecture/ocs` · Git 基线 `b4bcca2`（`141` 个追踪文件：`16` 协调核心与入口适配 + `15` 执行后端与跨语言桥 + `8` 兼容补丁与根配置 + `36` 技能规范与文档资产 + `66` 测试与测试夹具；`50,624` 行） · 架构词汇遵循 `codebase-design`（`Module`/模块、`Interface`/接口、`Seam`/接缝、`Adapter`/适配器、`Depth`/深度、`Leverage`/杠杆、`Locality`/局部性）。
 >
 > **正本原则**：行为规则唯一维护正本仍为 [skill/references/core-requirements.md](../skill/references/core-requirements.md)；本文档与配套文档**绝不复制粘贴正本规则**，而是给出系统结构、`Seam` 划分、源码坐标与演进切片，需要行为细节时以章节/锚点精确回指正本。
 
@@ -88,6 +88,21 @@ flowchart LR
      - **OAR 实验性适配器**：`oar_backend.py`（`OarBackend`）+ `oar-bridge.mjs`（驱动 `@botiverse/oar`）。
      - **共享基础设施**：`transport.py`（SSH/PowerShell/tool-chain 命令构建与 `protocol_prompt`）、`updates.py`（`device_lock` + `ensure_current`）、`skills.py`（快照与目标暂存）。
 
+### Shallow-to-Deep Seam 杠杆汇总
+
+遵循 `codebase-design`“仅在真实存在多适配方或重复散落逻辑处建立接缝，拒绝单适配器假接缝”，重设计把散落实现收拢至以下深模块与 `Seam`：
+
+| 现状（Shallow / 散落重复） | 目标深模块 / `Seam` | 对外 `Interface` | 杠杆与局部性收益（调用方 / 测试面） | 切片 / ADR |
+| --- | --- | --- | --- | --- |
+| 30+ 处 `try/except ImportError` 与 `backends <-> acpx/agy/oar` 环（`C1`–`C4`） | `contracts.py`（纯 stdlib 底层契约） | `TurnResult`, `Backend` Protocol, `ModelSelectionError` | 消除 4 组导入环，同时兼容包/脚本/`importlib` 三种加载模式 | `S02` · [ADR-0001](adr/0001-daemonless-sqlite-coordination-core.md) |
+| 3 份不一致 `public` 函数（`collab._public_task` 漏滤 `prompt`/`reply_commands`） | `projection.py`（纯函数闭集脱敏） | `project_task(task, *, surface)` + 闭集投影原语 | 单点拦截 `native_snapshot`/`prompt`/`actor` 等秘钥路径，覆盖 4 处调用方 | `S03` · [ADR-0002](adr/0002-unified-host-ingress-and-projection-seam.md) |
+| Python `events.py` 与 `omp-extension.mjs` 双端手写过滤表 | `events.py` + `fixtures/delivery_policy_golden.json` | `classify_event_delivery` + `ReviewTracker` | 保持 `Store.events` 100% 落库，Python/JS 实时降噪不再漂移 | `S04` · [ADR-0002](adr/0002-unified-host-ingress-and-projection-seam.md) |
+| `__init__`/`collab`/`omp_bridge`/`omp-extension.mjs` 四份入参校验 | `ingress_schema.py` + `fixtures/ingress_schema_golden.json` | `validate_ingress_args` + `build_hermes_schema` | 新增动作/互斥参数只改一处，保留 `timeout` 宿主差异契约 | `S05` · [ADR-0002](adr/0002-unified-host-ingress-and-projection-seam.md) |
+| 工具链 PATH 探测与 ACPX `agentRegistry` 散落（+ `models.cjs` 17 行浅壳） | `transport.py` 工具链 Seam + `shared-prompt.cjs` registry 工厂 | `resolve_local_toolchain` / `createSharedRegistry` | 统一本地/SSH/ACPX 解析；保持 `release-backend.cjs` 零认证边界 | `S06` · [ADR-0003](adr/0003-execution-runtime-seams-acpx-native-oar.md) |
+| `agy_native.py`（3,669 LOC）混杂 6 子域且 `agy_dynamic.py` 导其 24 符号（18 私有） | `agy_native_{rpc,reconcile,swarm,lifecycle}.py` 内部深模块 | 维持 `run_native` / `NativeOwner` / `ProtocolError` 稳定入口 | 消除 `snapshot`/`snapshot_tolerant` 与双轨挽救重复，零 `_` 跨文件导入 | `S08` · [ADR-0005](adr/0005-agy-native-history-reconciliation-decomposition.md) |
+| `bridge.py <-> release.py`（`C5`）、`_ExistingStore` 与 `NativeStore` 覆写私有钩子 | `fences.py` + `PrincipalPolicy` Port + `AcpxReleaseBackend` | `Store` / `Release` / `close_task` / `recover_native`（保留 `NativeBackend` 别名） | 隔离持久 SQLite 围栏 DDL/triggers 与业务状态机，零生产表迁移风险 | `S09` · [ADR-0004](adr/0004-fail-closed-recovery-and-durable-fences.md) |
+| 运行时三轨并行与测试子类继承重复计数 | `backends.py` Seam + `fixtures/` 共享测试夹具 | `prepare_start` / `run` / `control` | 先将 58 测试重锚至公开接口（`S07`），再由 `D1`–`D6` 门控 `S10` 收敛 | `S07`, `S10` · [ADR-0003](adr/0003-execution-runtime-seams-acpx-native-oar.md) |
+
 ---
 
 ## 3. 远端 `b4bcca2` 基线 vs 未整合本地定制与运行态边界
@@ -143,7 +158,7 @@ flowchart LR
   - 核心表（`bridge.py:295-296`）：`tasks(id TEXT PRIMARY KEY, owner TEXT, data TEXT)` 与 `events(task TEXT, token TEXT, data TEXT, PRIMARY KEY(task,token))`（`rowid` 即游标 `seq`）。
   - 入口绑定表：`clients(id TEXT PRIMARY KEY, declared_runtime TEXT NOT NULL)`（`collab.py:74`）、`omp_hosts(capability TEXT PRIMARY KEY, binding TEXT NOT NULL)`（`omp_bridge.py:25`）。
   - 单 owner 清理回执表：`native_cleanup_receipts`、`native_cancel_notices`、`oar_cleanup_receipts`（`bridge.py:797,882,904`）。
-  - 持久围栏表（按需安装）：`turn_fences` + 5 个防篡改触发器（`bridge.py:148-282`）；`release_fences`、`release_confirmations`、`task_revisions` + 9 个触发器（`release.py:65-111`）。
+  - 持久围栏表（按需安装）：`turn_fences` + 6 个防篡改触发器（`bridge.py:148-282`）；`release_fences`、`release_confirmations`、`task_revisions` + 9 个触发器（`release.py:65-111`，全库共计 11 张表、15 个 triggers）。
 - **只读连接保证**：`Store.ro_connect`（`bridge.py:300-305`）与 `NativeStore._metadata`（`native_continuity.py:141-143`）强制 `?mode=ro` URI + `PRAGMA query_only=ON`，确保 `list`/`status`/`events`/`recovery_status` 及未绑定 OMP `observe` 绝不建表、`chmod`、写锁或推进状态（规则见 [core-requirements.md#控制动作与协调责任](../skill/references/core-requirements.md#控制动作与协调责任)）。
 - **跨设备/执行端局部存储与内存态**：
   - ACPX 文件会话记录库 `~/.acpx`（`shared-prompt.cjs:324-325`）；技能不可变快照 `<db_dir>/skill-snapshots/<task_id>/` 与执行端 `/tmp/call-cli-skills/<task_id>/`（`skills.py:47`、`skill-stage.cjs:14-16`）；Hermes 宿主只读 `state.db` schema 32（`native_continuity.py:144`）。
@@ -206,7 +221,7 @@ flowchart LR
 
 | 危险命名 | 源码实际含义 | 源码坐标 | 避免误解的约束 |
 | --- | --- | --- | --- |
-| `release.NativeBackend` | **不是** AGY Direct ACP `NativeOwner`，而是通过 `release-backend.cjs` 调用 **ACPX 0.22.0 Shared Runtime** 执行精确关闭/探测的释放适配器 | `release.py:924-1000`、`dashboard/plugin_api.py:24,37` | `S09`/`S06` 保留兼容别名 `NativeBackend` 给 `plugin_api.py`，内部命名明确为 ACPX release adapter |
+| `release.NativeBackend` | **不是** AGY Direct ACP `NativeOwner`，而是通过 `release-backend.cjs` 调用 **ACPX 0.22.0 Shared Runtime** 执行精确关闭/探测的释放适配器 | `release.py:924-1000`、`dashboard/plugin_api.py:24,37` | `S06` 先在 `transport.py` / `shared-prompt.cjs` 建立共享工具链与 registry Seam；`S09` 在 `release.py` 接入该 Seam 并引入 `AcpxReleaseBackend`，同时保留 `NativeBackend` 兼容别名给 `plugin_api.py` |
 | `agy_swarm='native'` | **不只是 Swarm**，同时被过载用于 `swarm`、`teamwork` 与 `dynamic` 三种原生模式路由（`agy_mode='single'` 时为 `'off'`） | `backends.py:120,167-169`、`agy.py:170`、`bridge.py:437` | 对外统一优先以 `agy_mode` 表达意图，字段合并收敛由 `D4` 裁决 |
 | `client_id` / `Origin` / `controller` / `actor` | 四者职责不同：`client_id` 为 CLI 私有能力句柄；`Origin` 为创建来源；`controller` 为当前获准续办主（随 `control_epoch` 演进）；`actor` 为 `release_only`/`settle_lost_runner` 的审计调用者 | `collab.py:273-282`、`bridge.py:16,331`、`native_continuity.py:101-102`、`release.py:351,492` | 任何投影与鉴权严禁混用或由模型填写 |
 | `release_only` vs `reconcile` vs `close` | `close` 结算当前控制者正常终态；`reconcile` 仅对 `unknown`/HOLD 执行只读核验（不二次发外部 close）；`release_only` 跨路线释放资源占位（默认严格证明，仅显式 `abandon=true` 时无证明放弃） | `release.py:594-921`、`__init__.py:189-204` | 资源 `released` 绝不改写 `business_state` 或声称业务成功 |
@@ -222,14 +237,14 @@ flowchart LR
 ### 维度 11：构建与测试
 
 - **零构建步骤、纯标准库核心**：Python 核心（`3.9+` POSIX 含 `fcntl`，仓库曾于 Python `3.11`/`3.13` 运行）零第三方 pip 依赖（`docs/assets/render_banner.py` 的 Pillow 仅用于重新生成 README 配图）；Node 桥接层（`.cjs`/`.mjs`）依赖 Node.js `>=22.13.0` 与全局 `acpx`（`0.22.0` 为严格释放基线）；OAR 实验桥需要 `@botiverse/oar` 与 Node `24+`。
-- **测试盘点（`b4bcca2` 追踪资产）**：
-  - 根目录共 **58 个测试文件**：50 个 `test_*.py`（`unittest`）、6 个 `test_*.cjs`（`node --test` 及 `test_release_backend.cjs` 独立证明脚本）、1 个 `test_omp_extension.mjs`（`node --test`）、1 个 `test_remote_client_ps.ps1`（Windows PowerShell）。
+- **测试盘点（`b4bcca2` 追踪资产，第 5 分组共 `66` 文件）**：
+  - 根目录共 **58 个测试文件**：50 个 `test_*.py`（含无 `TestCase` 的调度辅助模块 `test_dispatch.py`，其余为 `unittest`）、6 个 `test_*.cjs`（`node --test` 及 `test_release_backend.cjs` 独立证明脚本）、1 个 `test_omp_extension.mjs`（`node --test`）、1 个 `test_remote_client_ps.ps1`（Windows PowerShell）。
   - `fixtures/` 目录共 **8 个测试夹具文件**（`.py` / `.cjs` / `.json`）。
-  - `compat/hermes-silence/run_tests.py` 为针对外部 Hermes 源码的独立隔离 `pytest` 验证脚本。
+  - `compat/hermes-silence/run_tests.py`（归于第 3 分组 8 文件）为针对外部 Hermes 源码的独立隔离 `pytest` 验证脚本。
 - **已知测试陷阱与 CI 现状**：
   1. **`unittest` 子类继承重复计数**：`test_review_findings.py:8,26` 分别继承 `SwarmThinTests` 与 `RecoveryStatusTests`，导致 `unittest` runner 统计方法数被重复计数（`VERIFICATION.md:20` 已明确警示）。
   2. **无自动 CI 工作流**：仓内不存在 `.github/workflows`（`docs/publication-2026-11-18.md:25` 已确认，见待确认决策 `D6`）。
-  3. **四层验证边界**：源码/AST 门禁、离线合成传输单测、合成/原生子进程探针（如 `RUN_NATIVE_ACPX_TESTS=1` / `CALL_CLI_OAR_TEST_DIST`）、与真实宿主实装消费/投递分别报告，禁止混同（[VERIFICATION.md#current-acceptance-index](../VERIFICATION.md#current-acceptance-index)）。
+  3. **四层验证边界与本轮实测记录**：源码/AST 门禁、离线合成传输单测、合成/原生子进程探针（如 `RUN_NATIVE_ACPX_TESTS=1` / `CALL_CLI_OAR_TEST_DIST`）、与真实宿主实装消费/投递分别报告，禁止混同（[VERIFICATION.md#current-acceptance-index](../VERIFICATION.md#current-acceptance-index)）；`b4bcca2` 本轮离线核验实测数值与未运行项边界见 [architecture/progress.md](architecture/progress.md)。
 
 ### 维度 12：明确不适用（N/A）与未覆盖面证据表
 
@@ -268,8 +283,8 @@ flowchart LR
 3. **`S03`（Low-Medium）**：Unified Public Projection & Closed-Set Redaction（统一公开投影与闭集脱敏收口）
 4. **`S04`（Low-Medium）**：Shared Event Delivery Policy & Golden Cross-Language Spec（Python/OMP 共享事件投递策略与黄金夹具）
 5. **`S05`（Medium）**：Unified Ingress Action/Parameter Schema & Validator（7 入口动作/参数 Schema 与校验器单一来源化）
-6. **`S06`（Medium）**：Transport & ACPX Toolchain/Argv Consolidation（传输层与 ACPX 工具链/Argv 接缝整合，消除 `NativeBackend` 命名歧义）
-7. **`S07`（Medium）**：Test Suite Re-Anchoring to Public Module Interfaces（"Replace, Don't Layer"：将测试重锚至公开接口并消除子类继承重复计数）
-8. **`S08`（Medium-High）**：`agy_native.py` (3,669 LOC) Internal Deep-Module Decomposition（按 [ADR-0005](adr/0005-agy-native-history-reconciliation-decomposition.md) 拆解历史对账、传输与模式策略，`agy_dynamic.py` 退出 19 个私有符号导入）
-9. **`S09`（High）**：Store & Recovery State-Machine Separation (`bridge.py` + `release.py` + `recovery.py`)（数据存储、状态机与持久 SQLite 围栏分离）
+6. **`S06`（Medium）**：Transport & ACPX Toolchain/Argv Consolidation（`transport.py` 工具链 Seam 与 `shared-prompt.cjs` registry 装配收口，不触碰 `release.py` 写面）
+7. **`S07`（Medium）**：Test Suite Re-Anchoring to Public Module Interfaces（"Replace, Don't Layer"：将测试重锚至公开接口并消除子类继承重复计数与跨测试互导）
+8. **`S08`（Medium-High）**：`agy_native.py` (3,669 LOC) Internal Deep-Module Decomposition（按 [ADR-0005](adr/0005-agy-native-history-reconciliation-decomposition.md) 拆解为 `agy_native_{rpc,reconcile,swarm,lifecycle}.py`，`agy_dynamic.py` 退出 24 个跨文件导入符号中的 18 个 `_` 私有函数）
+9. **`S09`（High）**：Store & Recovery State-Machine Separation (`bridge.py` + `release.py` + `recovery.py`)（分离存储、状态机与持久 SQLite 围栏 `fences.py`，将 `release.py` 接入 `S06` 工具链 Seam 并引入 `AcpxReleaseBackend` 与 `NativeBackend` 兼容别名）
 10. **`S10`（High / Gate-Controlled）**：Execution Runtime Convergence & Legacy Retirement Gate（受 `D1`–`D6` 显式门控的运行时收敛与遗留路径退役）

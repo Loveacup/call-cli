@@ -1,6 +1,6 @@
 # 架构决策记录（ADR）索引
 
-本目录记录 Call CLI（`architecture/ocs` 分支，基线 `b4bcca2`）重设计中**高逆转成本、缺少上下文时易误改、且存在真实权衡**的架构决策。所有行为规则正本仍位于 [core-requirements.md](../../skill/references/core-requirements.md)，总架构视图位于 [ARCHITECTURE.md](../ARCHITECTURE.md)。
+本目录记录 Call CLI（`architecture/ocs` 分支，基线 `b4bcca2`，`141` 文件：`16+15+8+36+66`）重设计中**高逆转成本、缺少上下文时易误改、且存在真实权衡**的架构决策。所有行为规则正本仍位于 [core-requirements.md](../../skill/references/core-requirements.md)，总架构视图位于 [ARCHITECTURE.md](../ARCHITECTURE.md)，配套清册/依赖/切片与进度见 [file-inventory.md](../architecture/file-inventory.md)、[dependencies-and-flows.md](../architecture/dependencies-and-flows.md)、[backlog.md](../architecture/backlog.md) 与 [progress.md](../architecture/progress.md)。
 
 | ADR | 标题 | 状态 | 关联切片 / 待确认决策 |
 | --- | --- | --- | --- |

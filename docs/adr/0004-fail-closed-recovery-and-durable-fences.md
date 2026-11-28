@@ -17,5 +17,5 @@
 
 ## Consequences
 
-- **防篡改局部性**：SQLite triggers（`turn_fences` 与 `release_fences`）将“已封闭轮次不可再写”下沉为数据库级不变量，阻止陈旧代码路径越界写入；`task_revisions` 仅按目标任务按需注册（`release.py:76-86`），不对无关任务产生写放大。
-- **状态机拆分必要性（`S09`）**：目前 `bridge.py`（1,402 行）、`release.py`（1,000 行）与 `recovery.py`（512 行）在恢复事务、回执拼装与写互斥检查上相互交织；`S09` 将严格把数据库持久化、状态迁移不变量与外部关闭适配器拆分为高内聚模块，同时不削弱任何 trigger 保护。
+- **防篡改局部性**：SQLite triggers（`TurnFence` 6 个 + `Release` fence 6 个 + `Release` revision 3 个，共 15 个触发器）将“已封闭轮次不可再写”下沉为数据库级不变量，阻止陈旧代码路径越界写入；`task_revisions` 仅按目标任务按需注册（`release.py:76-86`），不对无关任务产生写放大。
+- **状态机拆分必要性（`S09`）**：目前 `bridge.py`（1,402 行）、`release.py`（1,000 行）与 `recovery.py`（512 行）存在 `bridge.py <-> release.py` 循环（`C5`）、`_ExistingStore` 旁路、`NativeStore` 覆写私有钩子与 `release.py:15` 私有符号导入；`S09` 将抽离 `fences.py` 与 `PrincipalPolicy` Port，提升 `recovery` 辅助为公开接口，并引入 `AcpxReleaseBackend`（保留 `NativeBackend` 兼容别名）同时不削弱任何 trigger 保护。

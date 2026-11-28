@@ -4,9 +4,9 @@
 
 `architecture/ocs` 分支（基于基线 `b4bcca2`）的唯一架构正本与重构地图位于 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**，由其统一索引以下架构文档（不复制需求正本规则，仅索引源码坐标与演进切片）：
 
-- 全量文件清单（141 追踪文件）：[docs/architecture/file-inventory.md](docs/architecture/file-inventory.md)
-- 依赖矩阵与端到端数据/状态流：[docs/architecture/dependencies-and-flows.md](docs/architecture/dependencies-and-flows.md)
-- 模块去留（Deletion Test）、切片池（`S01`–`S10`）与待确认决策（`D1`–`D6`）：[docs/architecture/backlog.md](docs/architecture/backlog.md)
+- 全量文件清单（`141` 追踪文件：`16 + 15 + 8 + 36 + 66`）：[docs/architecture/file-inventory.md](docs/architecture/file-inventory.md)
+- 依赖矩阵（循环 `C1`–`C5` / 进程接缝 `P1`–`P3`）与端到端数据/状态流：[docs/architecture/dependencies-and-flows.md](docs/architecture/dependencies-and-flows.md)
+- 模块去留（Deletion Test）、切片池（`S01`–`S10` / Wave 1–6）与待确认决策（`D1`–`D6`）：[docs/architecture/backlog.md](docs/architecture/backlog.md)
 - 重设计进度与基线核验门禁：[docs/architecture/progress.md](docs/architecture/progress.md)
 - 架构决策记录索引（`0001`–`0005`）：[docs/adr/README.md](docs/adr/README.md)
 
