@@ -123,18 +123,21 @@ _PUBLIC_SURFACE_PROFILES = {
         'scrub_close_receipt': False,
         'scrub_runner_loss_actor': False,
         'host_binding': None,
+        'recursive_runtime_links': False,
     },
     'hermes-native': {
         'omit_keys': frozenset({'prompt', 'reply_commands', 'native_snapshot'}),
         'scrub_close_receipt': False,
         'scrub_runner_loss_actor': False,
         'host_binding': None,
+        'recursive_runtime_links': True,
     },
     'omp-extension': {
         'omit_keys': frozenset({'origin', 'prompt', 'reply_commands', 'controller', 'native_snapshot'}),
         'scrub_close_receipt': True,
         'scrub_runner_loss_actor': True,
         'host_binding': 'omp-extension',
+        'recursive_runtime_links': True,
     },
 }
 
@@ -148,6 +151,7 @@ def project_public_task(value, *, surface='standalone'):
     scrub_close_receipt = profile['scrub_close_receipt']
     scrub_runner_loss_actor = profile['scrub_runner_loss_actor']
     host_binding = profile['host_binding']
+    recursive_runtime_links = profile['recursive_runtime_links']
     close_receipt_projector = None
     if scrub_close_receipt:
         try:
@@ -172,7 +176,7 @@ def project_public_task(value, *, surface='standalone'):
                 projected[key] = project(item)
         if host_binding is not None and 'id' in node:
             projected['host_binding'] = host_binding
-        if 'id' in node and 'session' in node and 'turn' in node:
+        if recursive_runtime_links and 'id' in node and 'session' in node and 'turn' in node:
             projected['runtime_links'] = build_runtime_links(node)
         if host_binding is not None and 'controller' in node:
             projected['controller'] = {'host_binding': host_binding}

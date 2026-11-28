@@ -11,7 +11,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from bridge import Store, Origin, build_origin_context, project_public_task
+from bridge import Store, Origin, build_origin_context, build_runtime_links, project_public_task
 from runner import control as runner_control
 from updates import device_lock
 from backends import BACKENDS, ModelSelectionError, prepare_start
@@ -140,14 +140,14 @@ class Collaboration:
         task = self.store.get(task_id, origin)
         from recovery import recovery_card
         host = 'omp-extension' if origin.profile == 'omp-extension' else 'standalone'
-        return dict(project_public_task(task, surface='standalone'),
+        return dict(project_public_task(task, surface='standalone'), runtime_links=build_runtime_links(task),
                     recovery=recovery_card(task, self.store.path, host=host))
 
     def events(self, client, task_id, after=0):
         return self.store.events(task_id, self.origin(client), after)
 
     def list(self, client, group=None):
-        return [project_public_task(t, surface='standalone')
+        return [dict(project_public_task(t, surface='standalone'), runtime_links=build_runtime_links(t))
                 for t in self.store.list(self.origin(client), group=group)]
 
     def recovery_status(self, client, task_id):
@@ -249,7 +249,7 @@ class Collaboration:
         receipt = release_only_task(self.store, origin, task_id, expected_turn, abandon=abandon)
         task = self.store.release_target(task_id, origin)
         host = 'omp-extension' if origin.profile == 'omp-extension' else 'standalone'
-        return dict(project_public_task(task, surface='standalone'),
+        return dict(project_public_task(task, surface='standalone'), runtime_links=build_runtime_links(task),
                     recovery=recovery_card(task, host=host), close_receipt=public_close_receipt(receipt))
 
     def close(self, client, task_id):

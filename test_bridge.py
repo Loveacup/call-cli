@@ -1554,7 +1554,10 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
                 self.assertEqual(caller([payload]), project_public_task([payload], surface=surface))
                 self.assertEqual(payload, snapshot)
                 self.assertNotIn('native_snapshot', json.dumps(actual))
-                self.assertEqual(actual['runtime_links'], build_runtime_links(payload))
+                if surface == 'standalone':
+                    self.assertNotIn('runtime_links', actual)
+                else:
+                    self.assertEqual(actual['runtime_links'], build_runtime_links(payload))
                 self.assertNotIn('runtime_links', actual['skills'][0])
                 self.assertNotIn('runtime_links', actual['recovery'])
                 projected_by_surface[surface] = actual
@@ -1632,7 +1635,146 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
                     else:
                         self.assertNotIn('host_binding', projected)
             projected_task = project_public_task(task_dict, surface=surface)
-            self.assertEqual(projected_task['runtime_links'], build_runtime_links(task_dict))
+            if surface == 'standalone':
+                self.assertNotIn('runtime_links', projected_task)
+            else:
+                self.assertEqual(projected_task['runtime_links'], build_runtime_links(task_dict))
+
+    def test_baseline_runtime_links_placement_parity_across_surfaces(self):
+        import collab
+        import omp_bridge
+        import test_plugin
+        from bridge import build_runtime_links
+
+        coordinator_cls = test_plugin.load_plugin().Coordinator
+
+        top_only = {
+            'id': 'top-1',
+            'session': 'call-top-1',
+            'turn': 2,
+            'device': 'local',
+            'cwd': '/work/top',
+            'prompt': 'TOP_PROMPT',
+            'origin': {'session_id': 'TOP_ORIG'},
+            'controller': {'session_id': 'TOP_CTRL'},
+            'reply_commands': {'r1': {'prompt': 'TOP_REP'}},
+            'native_snapshot': [{'secret': 'TOP_SNAP'}],
+        }
+        nested_only = {
+            'wrapper': {
+                'id': 'wrap-1',
+                'session': 'call-wrap-1',
+                'turn': 3,
+                'cwd': '/work/wrap',
+                'prompt': 'WRAP_PROMPT',
+                'origin': {'session_id': 'WRAP_ORIG'},
+                'controller': {'session_id': 'WRAP_CTRL'},
+                'native_snapshot': {'secret': 'WRAP_SNAP'},
+            },
+            'items': [
+                {
+                    'id': 'item-1',
+                    'session': 'call-item-1',
+                    'turn': 4,
+                    'cwd': '/work/item',
+                    'prompt': 'ITEM_PROMPT',
+                    'reply_commands': {'r2': {'prompt': 'ITEM_REP'}},
+                    'native_snapshot': {'secret': 'ITEM_SNAP'},
+                }
+            ],
+            'native_snapshot': ['OUTER_SNAP'],
+        }
+        combined = {
+            'id': 'root-1',
+            'session': 'call-root-1',
+            'turn': 5,
+            'cwd': '/work/root',
+            'prompt': 'ROOT_PROMPT',
+            'origin': {'session_id': 'ROOT_ORIG'},
+            'controller': {'session_id': 'ROOT_CTRL'},
+            'reply_commands': {'r3': {'prompt': 'ROOT_REP'}},
+            'native_snapshot': ['ROOT_SNAP'],
+            'wrapper': dict(nested_only['wrapper']),
+            'items': [dict(nested_only['items'][0])],
+        }
+
+        st_top = collab.Collaboration.public(top_only)
+        self.assertNotIn('runtime_links', st_top)
+        self.assertNotIn('native_snapshot', st_top)
+        self.assertEqual(st_top['prompt'], 'TOP_PROMPT')
+
+        st_nested = collab.Collaboration.public(nested_only)
+        self.assertNotIn('runtime_links', st_nested)
+        self.assertNotIn('runtime_links', st_nested['wrapper'])
+        self.assertNotIn('runtime_links', st_nested['items'][0])
+        self.assertNotIn('native_snapshot', json.dumps(st_nested))
+
+        st_combined = collab.Collaboration.public(combined)
+        self.assertNotIn('runtime_links', st_combined)
+        self.assertNotIn('runtime_links', st_combined['wrapper'])
+        self.assertNotIn('runtime_links', st_combined['items'][0])
+        self.assertNotIn('native_snapshot', json.dumps(st_combined))
+
+        hm_top = coordinator_cls.public(top_only)
+        self.assertEqual(hm_top['runtime_links'], build_runtime_links(top_only))
+        self.assertNotIn('prompt', hm_top)
+        self.assertNotIn('reply_commands', hm_top)
+        self.assertNotIn('native_snapshot', hm_top)
+
+        hm_nested = coordinator_cls.public(nested_only)
+        self.assertNotIn('runtime_links', hm_nested)
+        self.assertEqual(hm_nested['wrapper']['runtime_links'], build_runtime_links(nested_only['wrapper']))
+        self.assertEqual(hm_nested['items'][0]['runtime_links'], build_runtime_links(nested_only['items'][0]))
+        self.assertNotIn('prompt', hm_nested['wrapper'])
+        self.assertNotIn('prompt', hm_nested['items'][0])
+        self.assertNotIn('reply_commands', hm_nested['items'][0])
+        self.assertNotIn('native_snapshot', json.dumps(hm_nested))
+
+        hm_combined = coordinator_cls.public(combined)
+        self.assertEqual(hm_combined['runtime_links'], build_runtime_links(combined))
+        self.assertEqual(hm_combined['wrapper']['runtime_links'], build_runtime_links(combined['wrapper']))
+        self.assertEqual(hm_combined['items'][0]['runtime_links'], build_runtime_links(combined['items'][0]))
+        for forbidden in ('prompt', 'reply_commands', 'native_snapshot'):
+            self.assertNotIn(forbidden, json.dumps(hm_combined))
+
+        om_top = omp_bridge.HostBridge.public(top_only)
+        self.assertEqual(om_top['runtime_links'], build_runtime_links(top_only))
+        self.assertEqual(om_top['host_binding'], 'omp-extension')
+        self.assertEqual(om_top['controller'], {'host_binding': 'omp-extension'})
+        for hidden in ('origin', 'prompt', 'reply_commands', 'native_snapshot', 'TOP_ORIG', 'TOP_CTRL', 'TOP_PROMPT', 'TOP_REP', 'TOP_SNAP'):
+            self.assertNotIn(hidden, json.dumps(om_top))
+
+        om_nested = omp_bridge.HostBridge.public(nested_only)
+        self.assertNotIn('runtime_links', om_nested)
+        self.assertNotIn('host_binding', om_nested)
+        self.assertEqual(om_nested['wrapper']['runtime_links'], build_runtime_links(nested_only['wrapper']))
+        self.assertEqual(om_nested['wrapper']['host_binding'], 'omp-extension')
+        self.assertEqual(om_nested['wrapper']['controller'], {'host_binding': 'omp-extension'})
+        self.assertEqual(om_nested['items'][0]['runtime_links'], build_runtime_links(nested_only['items'][0]))
+        self.assertEqual(om_nested['items'][0]['host_binding'], 'omp-extension')
+        for hidden in (
+            'origin', 'prompt', 'reply_commands', 'native_snapshot',
+            'WRAP_ORIG', 'WRAP_CTRL', 'WRAP_PROMPT', 'WRAP_SNAP',
+            'ITEM_PROMPT', 'ITEM_REP', 'ITEM_SNAP', 'OUTER_SNAP',
+        ):
+            self.assertNotIn(hidden, json.dumps(om_nested))
+
+        om_combined = omp_bridge.HostBridge.public(combined)
+        self.assertEqual(om_combined['runtime_links'], build_runtime_links(combined))
+        self.assertEqual(om_combined['host_binding'], 'omp-extension')
+        self.assertEqual(om_combined['controller'], {'host_binding': 'omp-extension'})
+        self.assertEqual(om_combined['wrapper']['runtime_links'], build_runtime_links(combined['wrapper']))
+        self.assertEqual(om_combined['wrapper']['host_binding'], 'omp-extension')
+        self.assertEqual(om_combined['wrapper']['controller'], {'host_binding': 'omp-extension'})
+        self.assertEqual(om_combined['items'][0]['runtime_links'], build_runtime_links(combined['items'][0]))
+        self.assertEqual(om_combined['items'][0]['host_binding'], 'omp-extension')
+        for hidden in (
+            'origin', 'prompt', 'reply_commands', 'native_snapshot',
+            'ROOT_ORIG', 'ROOT_CTRL', 'ROOT_PROMPT', 'ROOT_REP', 'ROOT_SNAP',
+            'WRAP_ORIG', 'WRAP_CTRL', 'WRAP_PROMPT', 'WRAP_SNAP',
+            'ITEM_PROMPT', 'ITEM_REP', 'ITEM_SNAP',
+        ):
+            self.assertNotIn(hidden, json.dumps(om_combined))
 
     def test_end_to_end_host_readbacks_enforce_surface_projection(self):
         import collab
@@ -1661,9 +1803,16 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
                 commands={'cmd-1': {'status': 'accepted', 'prompt': 'STANDALONE_CMD_PROMPT'}},
                 reply_commands={'rep-1': {'prompt': 'STANDALONE_REP_PROMPT'}},
                 runner_loss={'reason_code': 'runner_dead', 'actor': {'session_id': 'STANDALONE_LOSS_ACTOR'}},
+                nested_ref={'id': 'child-1', 'session': 'call-child-1', 'turn': 1, 'native_snapshot': ['drop']},
             )
             raw_c = c.store.get(tid)
             expected_c = project_public_task(raw_c, surface='standalone')
+
+            pub_c = collab.Collaboration.public(raw_c)
+            self.assertEqual(pub_c, expected_c)
+            self.assertNotIn('runtime_links', pub_c)
+            self.assertNotIn('runtime_links', pub_c['nested_ref'])
+            self.assertNotIn('native_snapshot', pub_c['nested_ref'])
 
             st_c = c.status(client, tid)
             self.assertNotIn('native_snapshot', json.dumps(st_c))
@@ -1673,19 +1822,26 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
             self.assertEqual(st_c['origin'], raw_c['origin'])
             self.assertEqual(st_c['runner_loss'], {'reason_code': 'runner_dead', 'actor': {'session_id': 'STANDALONE_LOSS_ACTOR'}})
             self.assertEqual(st_c['runtime_links'], build_runtime_links(raw_c))
+            self.assertNotIn('runtime_links', st_c['nested_ref'])
+            self.assertNotIn('native_snapshot', st_c['nested_ref'])
             self.assertNotIn('host_binding', st_c)
             self.assertEqual(st_c['skills'][0]['id'], 'skill-1')
             self.assertNotIn('host_binding', st_c['skills'][0])
             self.assertNotIn('runtime_links', st_c['skills'][0])
             self.assertIn('recovery', st_c)
 
-            self.assertEqual(c.list(client), [expected_c])
+            ls_c = c.list(client)
+            self.assertEqual(ls_c, [dict(expected_c, runtime_links=build_runtime_links(raw_c))])
+            self.assertNotIn('runtime_links', ls_c[0]['nested_ref'])
+            self.assertNotIn('native_snapshot', ls_c[0]['nested_ref'])
 
             rel_c = c.release_only(client, tid, expected_turn=1, abandon=True)
             raw_c_after = c.store.get(tid)
             self.assertNotIn('native_snapshot', json.dumps(rel_c))
             self.assertNotIn('CANARY_STANDALONE_SNAP', json.dumps(rel_c))
             self.assertEqual(rel_c['runtime_links'], build_runtime_links(raw_c_after))
+            self.assertNotIn('runtime_links', rel_c['nested_ref'])
+            self.assertNotIn('native_snapshot', rel_c['nested_ref'])
             self.assertIn('recovery', rel_c)
             self.assertEqual(rel_c['close_receipt']['state'], 'released')
             self.assertEqual(raw_c_after['native_snapshot'], [{'private_replay': 'CANARY_STANDALONE_SNAP'}])
@@ -1704,6 +1860,10 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
                 native_snapshot=[{'private_replay': 'CANARY_HERMES_SNAP'}],
                 commands={'cmd-1': {'status': 'accepted', 'prompt': 'HERMES_CMD_PROMPT'}},
                 reply_commands={'rep-1': {'prompt': 'HERMES_REP_PROMPT'}},
+                nested_ref={
+                    'id': 'hchild-1', 'session': 'call-hchild-1', 'turn': 1,
+                    'prompt': 'HERMES_CHILD_PROMPT', 'native_snapshot': ['CANARY_HERMES_CHILD_SNAP'],
+                },
             )
             raw_h = hstore.get(htid)
             expected_h = project_public_task(raw_h, surface='hermes-native')
@@ -1715,7 +1875,8 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
             self.assertNotIn('reply_commands', st_h['task'])
             self.assertNotIn('native_snapshot', st_h['task'])
             for secret in ('HERMES_SECRET_PROMPT', 'HERMES_CMD_PROMPT',
-                           'HERMES_REP_PROMPT', 'CANARY_HERMES_SNAP'):
+                           'HERMES_REP_PROMPT', 'CANARY_HERMES_SNAP',
+                           'HERMES_CHILD_PROMPT', 'CANARY_HERMES_CHILD_SNAP'):
                 self.assertNotIn(secret, json.dumps(st_h))
             self.assertNotIn('native_snapshot', json.dumps(st_h))
             self.assertEqual(st_h['task']['origin'], raw_h['origin'])
@@ -1723,6 +1884,8 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
             self.assertNotIn('host_binding', st_h['task']['skills'][0])
             self.assertNotIn('runtime_links', st_h['task']['skills'][0])
             self.assertEqual(st_h['task']['runtime_links'], build_runtime_links(raw_h))
+            self.assertEqual(st_h['task']['nested_ref']['runtime_links'], build_runtime_links(raw_h['nested_ref']))
+            self.assertNotIn('prompt', st_h['task']['nested_ref'])
             self.assertEqual(coord.handle({'action': 'list'})['tasks'], [expected_h])
 
             hb = omp_bridge.HostBridge(Path(d) / 'omp.sqlite3', launch=lambda t: None)
@@ -1749,6 +1912,12 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
                     'actor': 'OMP_RECEIPT_ACTOR',
                     'attempts': [{'a': 1}],
                     'proof': 'OMP_RECEIPT_PROOF',
+                },
+                nested_ref={
+                    'id': 'ochild-1', 'session': 'call-ochild-1', 'turn': 1,
+                    'origin': {'session_id': 'OMP_CHILD_ORIG'},
+                    'prompt': 'OMP_CHILD_PROMPT',
+                    'native_snapshot': ['CANARY_OMP_CHILD_SNAP'],
                 },
             )
             raw_o = hb.store.get(otid)
@@ -1778,6 +1947,10 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
                     self.assertEqual(projected_task['skills'][0]['host_binding'], 'omp-extension')
                     self.assertNotIn('runtime_links', projected_task['skills'][0])
                     self.assertEqual(projected_task['runtime_links'], build_runtime_links(raw_o))
+                    self.assertEqual(projected_task['nested_ref']['runtime_links'], build_runtime_links(raw_o['nested_ref']))
+                    self.assertEqual(projected_task['nested_ref']['host_binding'], 'omp-extension')
+                    self.assertNotIn('origin', projected_task['nested_ref'])
+                    self.assertNotIn('prompt', projected_task['nested_ref'])
                     if pkt_name in {'status', 'wait'}:
                         self.assertEqual(projected_task['recovery']['controller'], {'host_binding': 'omp-extension'})
             for pkt in (st_o, ls_o, wt_o):
@@ -1789,6 +1962,7 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
                     'OMP_CMD_PROMPT', 'OMP_REP_PROMPT', 'CANARY_OMP_SNAP',
                     'OMP_LOSS_ACTOR', 'OMP_RECEIPT_TARGET', 'OMP_RECEIPT_OWNER',
                     'OMP_RECEIPT_ACTOR', 'OMP_RECEIPT_PROOF',
+                    'OMP_CHILD_ORIG', 'OMP_CHILD_PROMPT', 'CANARY_OMP_CHILD_SNAP',
                 ):
                     self.assertNotIn(hidden, blob)
 
