@@ -11,10 +11,10 @@ import stat
 import time
 
 try:
-    from .bridge import Store, Origin, TurnFence
+    from .bridge import Store, Origin, TurnFence, UNDELIVERED_PERMISSION_STATES
     from .recovery import _is_settled_missing_final, _runner_inactive, inspect_runner_liveness, recovery_card
 except ImportError:
-    from bridge import Store, Origin, TurnFence
+    from bridge import Store, Origin, TurnFence, UNDELIVERED_PERMISSION_STATES
     from recovery import _is_settled_missing_final, _runner_inactive, inspect_runner_liveness, recovery_card
 
 
@@ -543,7 +543,7 @@ def settle_lost_runner(store, origin, task_id, expected_turn):
                     entry['status'] = 'not_sent'
 
         perm = current.get('native_permission')
-        if isinstance(perm, dict) and perm.get('status') in {'pending', 'decided', 'send_started'}:
+        if isinstance(perm, dict) and perm.get('status') in UNDELIVERED_PERMISSION_STATES:
             perm['status'] = 'unknown' if perm['status'] == 'send_started' else 'not_sent'
             if perm.get('command_id') and perm['command_id'] in current.get('commands', {}):
                 current['commands'][perm['command_id']]['status'] = perm['status']

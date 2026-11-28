@@ -358,6 +358,10 @@ READ_ONLY_ACTIONS = frozenset({'list', 'status', 'events', 'recovery_status'})
 # and uncertain dispatch receipts are fenced; both must agree on this set.
 ACTIVE_STATES = frozenset({'queued', 'running', 'cancelling'})
 
+# Permission commands that have not reached the host yet. Cancellation and release
+# rewrite exactly these to not_sent/unknown; a delivered command is never rewritten.
+UNDELIVERED_PERMISSION_STATES = frozenset({'pending', 'decided', 'send_started'})
+
 
 class Store:
     read_only = False
@@ -826,7 +830,7 @@ class Store:
             task = self._native_owned(db, task_id, turn, launch_id, epoch)
             if (task['state']!='running' or not task.get('native_input',{}).get('accepting')
                     or task.get('native_input',{}).get('settling')
-                    or task.get('native_permission', {}).get('status') in {'pending','decided','send_started'}):
+                    or task.get('native_permission', {}).get('status') in UNDELIVERED_PERMISSION_STATES):
                 raise ValueError('Native permission admission unavailable')
             task['native_permission'] = dict(entry, status='pending', **self._native_binding(task))
             self._save(db, task)
@@ -1101,7 +1105,7 @@ class Store:
             if task.get('native_observation'):
                 task['native_observation']['input_available'] = False
             permission = task.get('native_permission', {})
-            if permission.get('status') in {'pending','decided','send_started'}:
+            if permission.get('status') in UNDELIVERED_PERMISSION_STATES:
                 permission['status'] = 'unknown' if permission['status']=='send_started' else 'not_sent'
                 if permission.get('command_id'):
                     task['commands'][permission['command_id']]['status'] = permission['status']

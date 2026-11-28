@@ -166,3 +166,16 @@ class ProtocolValueSetTests(unittest.TestCase):
             self.assertNotIn("'in_progress', 'completed', 'failed'", text, f'{name} redeclares TOOL_STATUSES')
             self.assertNotIn('_KNOWN_TOOL_STATUSES', text, f'{name} keeps a private tool-status alias')
             self.assertNotIn('_ALLOWED_TOOL_STATUSES', text, f'{name} keeps a private tool-status alias')
+
+
+class PermissionStateSetTests(unittest.TestCase):
+    """Unreached permission command states are declared once in bridge.py."""
+
+    def test_unreached_permission_states_have_one_declaration(self):
+        from bridge import UNDELIVERED_PERMISSION_STATES
+        self.assertEqual(UNDELIVERED_PERMISSION_STATES, frozenset({'pending', 'decided', 'send_started'}))
+        literal = re.compile(r"\{'pending',\s*'decided',\s*'send_started'\}")
+        for name in ('release.py', 'collab.py', 'omp_bridge.py', 'native_continuity.py', 'bridge.py'):
+            expected = 1 if name == 'bridge.py' else 0
+            self.assertEqual(len(literal.findall(_read(name))), expected,
+                             f'{name} redeclares the unreached permission states')
