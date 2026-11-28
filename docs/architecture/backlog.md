@@ -379,6 +379,17 @@ flowchart TD
 
 ---
 
+## 循环依赖：两组 SCC 全部由函数内延迟导入构成（跟踪项，未改）
+
+静态依赖扫描得到两组强连通分量，**全部 22 条边都是函数内 `import`，没有一条位于模块顶层**，所以当前启动顺序安全，不会因导入顺序崩溃：
+
+- **后端组** `{acpx_backend, agy, agy_dynamic, agy_native, backends, oar_backend}`：`backends` 既被各后端实现导入以取辅助函数，又要在路由时导入各实现；`agy` 与 `agy_native`、`agy_dynamic` 之间互相取用运行期函数。
+- **`bridge ↔ release`**：`release` 取 `bridge` 的 `Store`／`Origin`／`TurnFence` 与共享常量；`bridge` 在解除卡住的路径上反过来取 `release`。
+
+**为什么不直接改**：解除方式是把后端实现收敛到“协议 + 注册表”，让 `backends` 只依赖协议、实现模块只依赖协议；`bridge`／`release` 需要把互相调用的入口改成参数注入。这跨越 6 个模块重划边界、会改变后端扩展方式，属于重大架构变更，需要先定方向。
+
+**当前处置**：不改，列为跟踪项。风险是新增能力时容易继续加深耦合。
+
 ## C. 重大决策待确认（`D1`–`D6`）
 
 以下 6 项结构性与平台边界决策均来源于 `b4bcca2` 源码及文档实证缺口（详见 [ARCHITECTURE.md](../ARCHITECTURE.md) 与 [ADR 索引](../adr/README.md)），当前状态统一为 **`待确认`**，作为解锁 `S01`（CI）与 `S10` 退役/收敛动作的前置门禁。
