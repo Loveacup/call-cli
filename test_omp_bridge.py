@@ -743,5 +743,13 @@ class OmpReadOnlyAndRecoveryStatusTests(unittest.TestCase):
             self.assertNotIn('CANARY_OBS', proc.stdout)
 
 
+class SeamBoundaryTests(unittest.TestCase):
+    def test_bridge_uses_the_public_scope_instead_of_collab_privates(self):
+        import omp_bridge
+        self.assertFalse(hasattr(omp_bridge, '_polling'))
+        self.assertFalse(hasattr(omp_bridge, '_wait_deadline'))
+        self.assertTrue(callable(omp_bridge.request_scope))
+
+
 if __name__ == '__main__':
     unittest.main()

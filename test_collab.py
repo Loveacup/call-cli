@@ -1,5 +1,6 @@
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from contextlib import nullcontext
@@ -911,3 +912,30 @@ class CollaborationTests(unittest.TestCase):
                 'external_close_attempted': None,
             },
         })
+
+
+class RequestScopeTests(unittest.TestCase):
+    def test_scope_binds_polling_and_deadline_then_restores(self):
+        self.assertFalse(collab._polling.get())
+        with collab.request_scope(polling=True, timeout=2):
+            self.assertTrue(collab._polling.get())
+            self.assertIsNotNone(collab._wait_deadline.get())
+        self.assertFalse(collab._polling.get())
+        self.assertIsNone(collab._wait_deadline.get())
+
+    def test_scope_restores_after_the_body_raises(self):
+        with self.assertRaises(RuntimeError):
+            with collab.request_scope(polling=True, timeout=2):
+                raise RuntimeError('boom')
+        self.assertFalse(collab._polling.get())
+        self.assertIsNone(collab._wait_deadline.get())
+
+    def test_scope_caps_the_deadline_at_five_seconds(self):
+        with collab.request_scope(polling=True, timeout=60):
+            remaining = collab._wait_deadline.get() - time.monotonic()
+        self.assertLessEqual(remaining, 5)
+
+    def test_scope_without_polling_sets_no_deadline(self):
+        with collab.request_scope(polling=False, timeout=60):
+            self.assertFalse(collab._polling.get())
+            self.assertIsNone(collab._wait_deadline.get())

@@ -19,8 +19,26 @@ from backends import BACKENDS, ModelSelectionError, prepare_start
 DEFAULT_DB = Path.home()/'.hermes/plugin-data/call-cli/tasks.sqlite3'
 
 
-_polling = ContextVar('collab_polling', default=False)
-_wait_deadline = ContextVar('collab_wait_deadline', default=None)
+_polling: ContextVar[bool] = ContextVar('collab_polling', default=False)
+_wait_deadline: ContextVar[float | None] = ContextVar('collab_wait_deadline', default=None)
+
+
+@contextmanager
+def request_scope(*, polling=False, timeout=None):
+    """Bind the polling flags the collaboration layer reads for one request.
+
+    Hosts that stream a wait (the OMP bridge and the CLI entry point) must not
+    touch these context variables directly; this is the one supported way to
+    scope them for a single request.
+    """
+    polling_token = _polling.set(polling)
+    deadline_token = _wait_deadline.set(
+        time.monotonic() + min(5, max(0, timeout)) if polling and timeout is not None else None)
+    try:
+        yield
+    finally:
+        _wait_deadline.reset(deadline_token)
+        _polling.reset(polling_token)
 
 
 class _Store(Store):
@@ -358,35 +376,33 @@ def main(argv=None):
             p.add_argument('--decision', choices=['allow_once','reject_once'], required=True)
     opts = vars(parser.parse_args(argv))
     action, db, client = opts.pop('action'), opts.pop('db'), opts.pop('client')
-    polling_token = _polling.set(action == 'wait')
-    deadline_token = _wait_deadline.set(
-        time.monotonic() + min(5, max(0, opts['timeout'])) if action == 'wait' else None)
     try:
-        if action != 'connect' and not client:
-            raise ValueError('--client is required for this action')
-        c = Collaboration(db, read_only=(action in {'list', 'status', 'events', 'recovery_status'}))
-        if action == 'start':
-            skills = json.loads(opts.pop('skills_json') or '[]')
-            if not isinstance(skills, list):
-                raise ValueError('--skills-json must be an array')
-            for key, location in [('skill', 'origin'), ('target_skill', 'target')]:
-                for value in opts.pop(key):
-                    mode, sep, path = value.partition('=')
-                    if not sep:
-                        raise ValueError('Use MODE=PATH for skill selections')
-                    skills.append(dict(mode=mode, path=path, location=location))
-            if skills:
-                opts['skills'] = skills
-        if action == 'connect':
-            result = c.connect(**opts)
-        else:
-            if not client:
+        with request_scope(polling=action == 'wait', timeout=opts.get('timeout')):
+            if action != 'connect' and not client:
                 raise ValueError('--client is required for this action')
-            if 'task' in opts:
-                opts['task_id'] = opts.pop('task')
-            result = getattr(c, action)(client, **opts)
-        print(json.dumps(result, ensure_ascii=False))
-        return 0
+            c = Collaboration(db, read_only=(action in {'list', 'status', 'events', 'recovery_status'}))
+            if action == 'start':
+                skills = json.loads(opts.pop('skills_json') or '[]')
+                if not isinstance(skills, list):
+                    raise ValueError('--skills-json must be an array')
+                for key, location in [('skill', 'origin'), ('target_skill', 'target')]:
+                    for value in opts.pop(key):
+                        mode, sep, path = value.partition('=')
+                        if not sep:
+                            raise ValueError('Use MODE=PATH for skill selections')
+                        skills.append(dict(mode=mode, path=path, location=location))
+                if skills:
+                    opts['skills'] = skills
+            if action == 'connect':
+                result = c.connect(**opts)
+            else:
+                if not client:
+                    raise ValueError('--client is required for this action')
+                if 'task' in opts:
+                    opts['task_id'] = opts.pop('task')
+                result = getattr(c, action)(client, **opts)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
     except Exception as exc:
         if action == 'wait' and isinstance(exc, sqlite3.OperationalError) and 'locked' in str(exc):
             print(json.dumps(dict(task=None, events=[], after=opts.get('after', 0), busy=True)))
@@ -395,9 +411,6 @@ def main(argv=None):
         message = str(exc) if isinstance(exc, ModelSelectionError) else 'Action failed; inspect owned task status before retrying'
         print(json.dumps(dict(error=type(exc).__name__, message=message)))
         return 1
-    finally:
-        _wait_deadline.reset(deadline_token)
-        _polling.reset(polling_token)
 
 
 if __name__ == '__main__':

@@ -4,9 +4,8 @@ import json
 import secrets
 import sqlite3
 import sys
-import time
 from bridge import Origin, build_origin_context, project_public_task, sanitize_label
-from collab import Collaboration, DEFAULT_DB, _polling, _wait_deadline
+from collab import Collaboration, DEFAULT_DB, request_scope
 from backends import ModelSelectionError
 
 
@@ -155,7 +154,6 @@ class HostBridge(Collaboration):
 
 
 def main():
-    polling_token = deadline_token = None
     args = {}
     try:
         request = json.load(sys.stdin)
@@ -167,19 +165,17 @@ def main():
         read_only = is_observe or (
             not is_bind and isinstance(args, dict) and args.get('action') in {'list', 'status', 'events', 'recovery_status'}
         )
-        polling_token = _polling.set(polling)
-        deadline_token = _wait_deadline.set(
-            time.monotonic() + min(5, max(0, args.get('timeout', 5))) if polling else None)
-        bridge = HostBridge(request.get('db') or str(DEFAULT_DB), read_only=read_only)
-        if is_bind:
-            result = {'capability': bridge.bind(request['host'])}
-        elif is_observe:
-            result = bridge.observe(request.get('host'), args)
-        else:
-            result = bridge.handle(request['host'], request['capability'], request['args'],
-                                   host_context=request.get('host_context'))
-        print(json.dumps(result, ensure_ascii=False))
-        return 0
+        with request_scope(polling=polling, timeout=args.get('timeout', 5) if polling else None):
+            bridge = HostBridge(request.get('db') or str(DEFAULT_DB), read_only=read_only)
+            if is_bind:
+                result = {'capability': bridge.bind(request['host'])}
+            elif is_observe:
+                result = bridge.observe(request.get('host'), args)
+            else:
+                result = bridge.handle(request['host'], request['capability'], request['args'],
+                                       host_context=request.get('host_context'))
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
     except Exception as exc:
         if isinstance(args, dict) and args.get('action') == 'wait' and isinstance(exc, sqlite3.OperationalError) and 'locked' in str(exc):
             print(json.dumps(dict(task=None, events=[], after=args.get('after', 0), busy=True)))
@@ -188,11 +184,6 @@ def main():
         message = str(exc) if isinstance(exc, ModelSelectionError) else 'OMP bridge action failed; reconcile exact task before retrying'
         print(json.dumps({'error': type(exc).__name__, 'message': message}))
         return 1
-    finally:
-        if deadline_token is not None:
-            _wait_deadline.reset(deadline_token)
-        if polling_token is not None:
-            _polling.reset(polling_token)
 
 
 if __name__ == '__main__':
