@@ -1676,3 +1676,136 @@ print(json.dumps({'task_id': t['id']}))
     await rm(root, {recursive: true, force: true});
   }
 });
+
+test('cross-language event delivery contract fixture drives real createAdapter poll loop', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const {dirname, join} = await import('node:path');
+  const {fileURLToPath} = await import('node:url');
+  const contractPath = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'event_delivery_contract.json');
+  const contract = JSON.parse(await readFile(contractPath, 'utf8'));
+
+  assert.equal(contract.contract, 'callcli-event-delivery-behavior-v1');
+  assert.equal(contract.cases.length, 11);
+  assert.deepEqual(
+    new Set(contract.cases.map(c => c.classification)),
+    new Set(['shared_rule', 'host_specific_counterexample']),
+  );
+
+  // Verify shared_routine_diagnostic_reasons directly against createAdapter filtering and Case 1 fixture coverage.
+  const firstCase = contract.cases[0];
+  const case1RoutineReasons = firstCase.omp_polls[0].packet.events
+    .filter(ev => ev.kind === 'diagnostic' && !ev.attention_required && ev.reason_code)
+    .map(ev => ev.reason_code);
+  assert.deepEqual(new Set(case1RoutineReasons), new Set(contract.shared_routine_diagnostic_reasons));
+  assert.equal(case1RoutineReasons.length, contract.shared_routine_diagnostic_reasons.length);
+  for (const reason of contract.shared_routine_diagnostic_reasons) {
+    const probe = fixture();
+    await probe.adapter.execute({action: 'start', agent: 'omp', cwd: '/work', prompt: `reason-${reason}`}, probe.ctx);
+    probe.setPacket({
+      task: {id: 'task-a', agent: 'omp', state: 'running', turn: 1},
+      events: [{seq: 1, turn: 1, kind: 'diagnostic', reason_code: reason, text: `routine ${reason}`}],
+    });
+    await probe.timers.shift()();
+    assert.equal(probe.sent.length, 0, `expected routine diagnostic ${reason} suppressed`);
+    probe.setPacket({
+      task: {id: 'task-a', agent: 'omp', state: 'running', turn: 1},
+      events: [{seq: 2, turn: 1, kind: 'diagnostic', reason_code: reason, attention_required: true, text: `urgent ${reason}`}],
+    });
+    await probe.timers.shift()();
+    assert.equal(probe.sent.length, 1, `expected urgent diagnostic ${reason} delivered`);
+    assert.equal(probe.calls.filter(c => c.args?.action === 'wait').at(-1).args.after, 1);
+    probe.adapter.detach();
+  }
+
+  for (const c of contract.cases) {
+    const f = fixture();
+    await f.adapter.execute({action: 'start', agent: c.agent, cwd: '/work', prompt: c.name}, f.ctx);
+    let expectedSentCount = 0;
+
+    for (let idx = 0; idx < c.omp_polls.length; idx++) {
+      const poll = c.omp_polls[idx];
+      const isLastPoll = idx === c.omp_polls.length - 1;
+      f.setPacket(poll.packet);
+      if (poll.rearm_dialogue) {
+        assert.equal(f.timers.length, 0, `${c.name} poll ${idx + 1}: expected inactive timer before rearm_dialogue`);
+        await f.adapter.execute({action: 'dialogue', task_id: 'task-a', ...poll.rearm_dialogue}, f.ctx);
+      }
+      assert.equal(f.timers.length, 1, `${c.name} poll ${idx + 1}: expected active timer`);
+      await f.timers.shift()();
+
+      const waitCall = f.calls.filter(call => call.args?.action === 'wait').at(-1);
+      assert.equal(waitCall.args.after, poll.expected_after, `${c.name} poll ${idx + 1}: after cursor`);
+
+      if (poll.expected_delivered.length === 0) {
+        assert.equal(f.sent.length, expectedSentCount, `${c.name} poll ${idx + 1}: expected 0 followUps`);
+      } else {
+        expectedSentCount += 1;
+        assert.equal(f.sent.length, expectedSentCount, `${c.name} poll ${idx + 1}: expected followUp`);
+        const msg = f.sent.at(-1);
+        assert.equal(msg.message.customType, 'org.callcli.events');
+        assert.deepEqual(msg.options, {deliverAs: 'followUp', triggerTurn: true});
+        const payload = JSON.parse(msg.message.content);
+        assert.equal(payload.task_id, 'task-a');
+        assert.equal(payload.events.length, poll.expected_delivered.length, `${c.name} poll ${idx + 1}: event count`);
+        for (let eIdx = 0; eIdx < poll.expected_delivered.length; eIdx++) {
+          const actual = payload.events[eIdx];
+          const exp = poll.expected_delivered[eIdx];
+          assert.equal(actual.kind, exp.kind, `${c.name} poll ${idx + 1} event ${eIdx}: kind`);
+          if (Object.hasOwn(exp, 'seq')) assert.equal(actual.seq, exp.seq);
+          if (Object.hasOwn(exp, 'turn')) assert.equal(actual.turn, exp.turn);
+          if (Object.hasOwn(exp, 'source')) assert.equal(actual.source, exp.source);
+          if (Object.hasOwn(exp, 'text')) assert.equal(actual.text, exp.text);
+          if (Object.hasOwn(exp, 'text_contains')) assert.ok(actual.text.includes(exp.text_contains));
+          for (const key of [
+            'attention_required',
+            'reason_code',
+            'diagnostic_code',
+            'quiet_notice',
+            'notice_kind',
+            'elapsed',
+            'permission_id',
+            'script_sha256',
+          ]) {
+            if (Object.hasOwn(exp, key)) assert.equal(actual[key], exp[key]);
+          }
+          if (Object.hasOwn(exp, 'question_ids')) assert.deepEqual(actual.question_ids, exp.question_ids);
+          if (Object.hasOwn(exp, 'next_action_contains')) assert.ok((actual.next_action || '').includes(exp.next_action_contains));
+        }
+      }
+
+      assert.equal(
+        f.timers.length,
+        poll.expected_polling_active ? 1 : 0,
+        `${c.name} poll ${idx + 1}: polling active`,
+      );
+
+      if (Object.hasOwn(poll, 'expected_next_after')) {
+        if (!isLastPoll) {
+          assert.equal(
+            c.omp_polls[idx + 1].expected_after,
+            poll.expected_next_after,
+            `${c.name} poll ${idx + 1}: next poll expected_after alignment`,
+          );
+        } else if (f.timers.length === 0) {
+          const probeTurn = poll.packet.task?.turn ?? 1;
+          f.setPacket({task: {id: 'task-a', agent: c.agent, turn: probeTurn, state: 'running'}, events: []});
+          await f.adapter.execute({
+            action: 'dialogue',
+            task_id: 'task-a',
+            command_id: `probe-cursor-${idx}`,
+            expected_turn: probeTurn,
+            prompt: 'cursor probe',
+          }, f.ctx);
+          await f.timers.shift()();
+          assert.equal(
+            f.calls.filter(call => call.args?.action === 'wait').at(-1).args.after,
+            poll.expected_next_after,
+            `${c.name} poll ${idx + 1}: post-stop cursor`,
+          );
+          assert.equal(f.sent.length, expectedSentCount, `${c.name}: cursor probe must not send followUp`);
+        }
+      }
+    }
+    f.adapter.detach();
+  }
+});

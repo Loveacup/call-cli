@@ -1,0 +1,751 @@
+{
+  "contract": "callcli-event-delivery-behavior-v1",
+  "shared_routine_diagnostic_reasons": [
+    "record_observed",
+    "submission_attempted",
+    "acceptance_observed",
+    "result_observed"
+  ],
+  "cases": [
+    {
+      "name": "routine_diagnostics_setup_and_skill_suppression_with_attention_override",
+      "classification": "shared_rule",
+      "agent": "omp",
+      "description": "Setup kinds, all 4 routine diagnostic reason_codes, and routine skill events stay store-only/suppressed; attention_required overrides, non-routine diagnostics, unclassified diagnostics, and terminal completed all deliver.",
+      "runner_turn": {
+        "emitted": [
+          {"kind": "started", "text": "extra setup started"},
+          {"kind": "version", "text": "0.22.0"},
+          {"kind": "model", "text": "gpt-5"},
+          {"kind": "permissions", "text": "auto"},
+          {"kind": "skill_staged", "text": "skill-1 staged"},
+          {"kind": "skill_cleanup", "text": "skill-1 cleaned"},
+          {"kind": "diagnostic", "text": "record observed", "extra": {"reason_code": "record_observed"}},
+          {"kind": "diagnostic", "text": "submission attempted", "extra": {"reason_code": "submission_attempted"}},
+          {"kind": "diagnostic", "text": "acceptance observed", "extra": {"reason_code": "acceptance_observed"}},
+          {"kind": "diagnostic", "text": "result observed", "extra": {"reason_code": "result_observed"}},
+          {"kind": "skill", "text": "skill-1 read"},
+          {"kind": "diagnostic", "text": "urgent record observed", "extra": {"reason_code": "record_observed", "attention_required": true}},
+          {"kind": "diagnostic", "text": "turn failed", "extra": {"reason_code": "turn_failed"}},
+          {"kind": "diagnostic", "text": "unclassified diagnostic"},
+          {"kind": "skill", "text": "skill-1 unavailable", "extra": {"attention_required": true}}
+        ],
+        "settlement": {"state": "completed", "exit_code": 0, "stop_reason": "end_turn"},
+        "expected_exit_code": 0,
+        "expected_persisted_kinds": [
+          "started",
+          "started",
+          "version",
+          "model",
+          "permissions",
+          "skill_staged",
+          "skill_cleanup",
+          "diagnostic",
+          "diagnostic",
+          "diagnostic",
+          "diagnostic",
+          "skill",
+          "diagnostic",
+          "diagnostic",
+          "diagnostic",
+          "skill",
+          "completed"
+        ],
+        "expected_stdout_frames": [
+          {"event": "diagnostic", "text": "urgent record observed", "reason_code": "record_observed", "attention_required": true},
+          {"event": "diagnostic", "text": "turn failed", "reason_code": "turn_failed"},
+          {"event": "diagnostic", "text": "unclassified diagnostic"},
+          {"event": "skill", "text": "skill-1 unavailable", "attention_required": true},
+          {"event": "completed", "text": "Prompt exited 0"}
+        ]
+      },
+      "omp_polls": [
+        {
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [
+              {"seq": 1, "turn": 1, "kind": "started", "text": "local/omp"},
+              {"seq": 2, "turn": 1, "kind": "version", "text": "0.22.0"},
+              {"seq": 3, "turn": 1, "kind": "model", "text": "gpt-5"},
+              {"seq": 4, "turn": 1, "kind": "permissions", "text": "auto"},
+              {"seq": 5, "turn": 1, "kind": "skill_staged", "text": "skill-1 staged"},
+              {"seq": 6, "turn": 1, "kind": "skill_cleanup", "text": "skill-1 cleaned"},
+              {"seq": 7, "turn": 1, "kind": "diagnostic", "reason_code": "record_observed", "text": "record observed"},
+              {"seq": 8, "turn": 1, "kind": "diagnostic", "reason_code": "submission_attempted", "text": "submission attempted"},
+              {"seq": 9, "turn": 1, "kind": "diagnostic", "reason_code": "acceptance_observed", "text": "acceptance observed"},
+              {"seq": 10, "turn": 1, "kind": "diagnostic", "reason_code": "result_observed", "text": "result observed"},
+              {"seq": 11, "turn": 1, "kind": "skill", "text": "skill-1 read"}
+            ]
+          },
+          "expected_delivered": [],
+          "expected_polling_active": true,
+          "expected_next_after": 11
+        },
+        {
+          "expected_after": 11,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "completed", "turn": 1, "stop_reason": "end_turn"},
+            "events": [
+              {"seq": 12, "turn": 1, "kind": "diagnostic", "reason_code": "record_observed", "attention_required": true, "text": "urgent record observed"},
+              {"seq": 13, "turn": 1, "kind": "diagnostic", "reason_code": "turn_failed", "text": "turn failed"},
+              {"seq": 14, "turn": 1, "kind": "diagnostic", "text": "unclassified diagnostic"},
+              {"seq": 15, "turn": 1, "kind": "skill", "attention_required": true, "text": "skill-1 unavailable"},
+              {"seq": 16, "turn": 1, "kind": "completed", "text": "Prompt exited 0"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 12, "kind": "diagnostic", "text": "urgent record observed", "reason_code": "record_observed", "attention_required": true},
+            {"seq": 13, "kind": "diagnostic", "text": "turn failed", "reason_code": "turn_failed"},
+            {"seq": 14, "kind": "diagnostic", "text": "unclassified diagnostic"},
+            {"seq": 15, "kind": "skill", "text": "skill-1 unavailable", "attention_required": true},
+            {"seq": 16, "kind": "completed", "text": "Prompt exited 0"}
+          ],
+          "expected_polling_active": false,
+          "expected_next_after": 16
+        }
+      ]
+    },
+    {
+      "name": "repeated_stage_suppressed_and_quiet_notice_preserves_dedupe_baseline",
+      "classification": "shared_rule",
+      "agent": "omp",
+      "description": "Consecutive identical stage text is suppressed; quiet_notice review stage delivers without overwriting last_stage/lastStage, so a following repeat of phase1 stays suppressed until phase2.",
+      "runner_turn": {
+        "emitted": [
+          {"kind": "stage", "text": "phase1"},
+          {"kind": "stage", "text": "phase1"},
+          {"kind": "stage", "text": "Coordinator review requested", "extra": {"quiet_notice": true, "notice_kind": "quiet", "elapsed": 600}},
+          {"kind": "stage", "text": "phase1"},
+          {"kind": "stage", "text": "phase2"}
+        ],
+        "settlement": {"state": "completed", "exit_code": 0, "stop_reason": "end_turn"},
+        "expected_exit_code": 0,
+        "expected_persisted_kinds": [
+          "started",
+          "stage",
+          "stage",
+          "stage",
+          "stage",
+          "stage",
+          "completed"
+        ],
+        "expected_stdout_frames": [
+          {"event": "stage", "text": "phase1"},
+          {"event": "stage", "text": "Coordinator review requested", "quiet_notice": true, "notice_kind": "quiet", "elapsed": 600},
+          {"event": "stage", "text": "phase2"},
+          {"event": "completed", "text": "Prompt exited 0"}
+        ]
+      },
+      "omp_polls": [
+        {
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [{"seq": 1, "turn": 1, "kind": "stage", "text": "phase1"}]
+          },
+          "expected_delivered": [
+            {"seq": 1, "kind": "stage", "text": "phase1"}
+          ],
+          "expected_polling_active": true,
+          "expected_next_after": 1
+        },
+        {
+          "expected_after": 1,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [{"seq": 2, "turn": 1, "kind": "stage", "text": "phase1"}]
+          },
+          "expected_delivered": [],
+          "expected_polling_active": true,
+          "expected_next_after": 2
+        },
+        {
+          "expected_after": 2,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [{"seq": 3, "turn": 1, "kind": "stage", "text": "Coordinator review requested", "quiet_notice": true, "notice_kind": "quiet", "elapsed": 600}]
+          },
+          "expected_delivered": [
+            {"seq": 3, "kind": "stage", "text": "Coordinator review requested", "quiet_notice": true, "notice_kind": "quiet", "elapsed": 600}
+          ],
+          "expected_polling_active": true,
+          "expected_next_after": 3
+        },
+        {
+          "expected_after": 3,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [{"seq": 4, "turn": 1, "kind": "stage", "text": "phase1"}]
+          },
+          "expected_delivered": [],
+          "expected_polling_active": true,
+          "expected_next_after": 4
+        },
+        {
+          "expected_after": 4,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [{"seq": 5, "turn": 1, "kind": "stage", "text": "phase2"}]
+          },
+          "expected_delivered": [
+            {"seq": 5, "kind": "stage", "text": "phase2"}
+          ],
+          "expected_polling_active": true,
+          "expected_next_after": 5
+        },
+        {
+          "expected_after": 5,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "completed", "turn": 1, "stop_reason": "end_turn"},
+            "events": [{"seq": 6, "turn": 1, "kind": "completed", "text": "Prompt exited 0"}]
+          },
+          "expected_delivered": [
+            {"seq": 6, "kind": "completed", "text": "Prompt exited 0"}
+          ],
+          "expected_polling_active": false,
+          "expected_next_after": 6
+        }
+      ]
+    },
+    {
+      "name": "question_permission_and_waiting_reply_always_deliver",
+      "classification": "shared_rule",
+      "agent": "omp",
+      "description": "Permission prompts, questions, and waiting_reply settlement (promoted from completed by Store._finish_turn when question_id is set) always deliver.",
+      "runner_turn": {
+        "emitted": [
+          {"kind": "permission", "text": "Approve dynamic script?", "extra": {"permission_id": "perm-1", "script_sha256": "abc123"}},
+          {"kind": "question", "text": "Q1 Proceed with step 2?"}
+        ],
+        "settlement": {"state": "completed", "exit_code": 0, "stop_reason": "end_turn"},
+        "expected_exit_code": 0,
+        "expected_persisted_kinds": [
+          "started",
+          "permission",
+          "question",
+          "waiting_reply"
+        ],
+        "expected_stdout_frames": [
+          {"event": "permission", "text": "Approve dynamic script?", "permission_id": "perm-1", "script_sha256": "abc123"},
+          {"event": "question", "text": "Q1 Proceed with step 2?"},
+          {"event": "waiting_reply", "text": "Prompt exited 0", "question_ids_nonempty": true}
+        ]
+      },
+      "omp_polls": [
+        {
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [
+              {"seq": 1, "turn": 1, "kind": "permission", "permission_id": "perm-1", "script_sha256": "abc123", "text": "Approve dynamic script?"},
+              {"seq": 2, "turn": 1, "kind": "question", "token": "1:3", "text": "Q1 Proceed with step 2?"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 1, "kind": "permission", "text": "Approve dynamic script?", "permission_id": "perm-1", "script_sha256": "abc123"},
+            {"seq": 2, "kind": "question", "text": "Q1 Proceed with step 2?"}
+          ],
+          "expected_polling_active": true,
+          "expected_next_after": 2
+        },
+        {
+          "expected_after": 2,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "waiting_reply", "turn": 1, "question_id": "1:3", "questions": ["1:3"]},
+            "events": [
+              {"seq": 3, "turn": 1, "kind": "waiting_reply", "text": "Prompt exited 0", "question_ids": ["1:3"]}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 3, "kind": "waiting_reply", "text": "Prompt exited 0", "question_ids": ["1:3"]}
+          ],
+          "expected_polling_active": false,
+          "expected_next_after": 3
+        }
+      ]
+    },
+    {
+      "name": "unknown_terminal_first_delivery_with_attention",
+      "classification": "shared_rule",
+      "agent": "omp",
+      "description": "Substantive stage followed by first unknown settlement on turn 1 delivers attention_required unknown terminal.",
+      "runner_turn": {
+        "emitted": [
+          {"kind": "stage", "text": "only stage"}
+        ],
+        "settlement": {"state": "unknown", "exit_code": 1, "stop_reason": null, "note": "no final answer"},
+        "expected_exit_code": 1,
+        "expected_persisted_kinds": [
+          "started",
+          "stage",
+          "unknown"
+        ],
+        "expected_stdout_frames": [
+          {"event": "stage", "text": "only stage"},
+          {"event": "unknown", "text_contains": "needs initiator attention: no final answer", "attention_required": true, "turn": 1}
+        ]
+      },
+      "omp_polls": [
+        {
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "unknown", "turn": 1},
+            "events": [
+              {"seq": 1, "turn": 1, "kind": "stage", "text": "only stage"},
+              {"seq": 2, "turn": 1, "kind": "unknown", "turn": 1, "attention_required": true, "text": "OMP task task-a turn 1 needs initiator attention: no final answer"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 1, "kind": "stage", "text": "only stage"},
+            {"seq": 2, "kind": "unknown", "turn": 1, "text_contains": "needs initiator attention: no final answer", "attention_required": true}
+          ],
+          "expected_polling_active": false,
+          "expected_next_after": 2
+        }
+      ]
+    },
+    {
+      "name": "counterexample_stage_burst_and_oscillation_streaming_vs_batch_coalescing",
+      "classification": "host_specific_counterexample",
+      "agent": "omp",
+      "description": "Runner classifies each stage on the stream (delivers A, B, C, B + completed); OMP coalesces each poll batch to findLast non-quiet stage (Poll 1 delivers B, Poll 2 coalesces C+B to B matching lastStage so suppresses both while advancing cursor, Poll 3 delivers completed).",
+      "runner_turn": {
+        "emitted": [
+          {"kind": "stage", "text": "A"},
+          {"kind": "stage", "text": "B"},
+          {"kind": "stage", "text": "C"},
+          {"kind": "stage", "text": "B"}
+        ],
+        "settlement": {"state": "completed", "exit_code": 0, "stop_reason": "end_turn"},
+        "expected_exit_code": 0,
+        "expected_persisted_kinds": [
+          "started",
+          "stage",
+          "stage",
+          "stage",
+          "stage",
+          "completed"
+        ],
+        "expected_stdout_frames": [
+          {"event": "stage", "text": "A"},
+          {"event": "stage", "text": "B"},
+          {"event": "stage", "text": "C"},
+          {"event": "stage", "text": "B"},
+          {"event": "completed", "text": "Prompt exited 0"}
+        ]
+      },
+      "omp_polls": [
+        {
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [
+              {"seq": 1, "turn": 1, "kind": "stage", "text": "A"},
+              {"seq": 2, "turn": 1, "kind": "stage", "text": "B"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 2, "kind": "stage", "text": "B"}
+          ],
+          "expected_polling_active": true,
+          "expected_next_after": 2
+        },
+        {
+          "expected_after": 2,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [
+              {"seq": 3, "turn": 1, "kind": "stage", "text": "C"},
+              {"seq": 4, "turn": 1, "kind": "stage", "text": "B"}
+            ]
+          },
+          "expected_delivered": [],
+          "expected_polling_active": true,
+          "expected_next_after": 4
+        },
+        {
+          "expected_after": 4,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "completed", "turn": 1, "stop_reason": "end_turn"},
+            "events": [
+              {"seq": 5, "turn": 1, "kind": "completed", "text": "Prompt exited 0"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 5, "kind": "completed", "text": "Prompt exited 0"}
+          ],
+          "expected_polling_active": false,
+          "expected_next_after": 5
+        }
+      ]
+    },
+    {
+      "name": "counterexample_tool_events_capped_streaming_vs_suppressed_in_omp",
+      "classification": "host_specific_counterexample",
+      "agent": "omp",
+      "description": "Runner delivers first 12 routine tool events, suppresses the 13th at tool_cap, and always delivers failed tool events (14 frames total); OMP suppresses all tool events regardless of failure while advancing cursor.",
+      "runner_turn": {
+        "emitted": [
+          {"kind": "tool", "text": "t1 read completed"},
+          {"kind": "tool", "text": "t2 read completed"},
+          {"kind": "tool", "text": "t3 read completed"},
+          {"kind": "tool", "text": "t4 read completed"},
+          {"kind": "tool", "text": "t5 read completed"},
+          {"kind": "tool", "text": "t6 read completed"},
+          {"kind": "tool", "text": "t7 read completed"},
+          {"kind": "tool", "text": "t8 read completed"},
+          {"kind": "tool", "text": "t9 read completed"},
+          {"kind": "tool", "text": "t10 read completed"},
+          {"kind": "tool", "text": "t11 read completed"},
+          {"kind": "tool", "text": "t12 read completed"},
+          {"kind": "tool", "text": "t13 read completed"},
+          {"kind": "tool", "text": "t14 execute failed"}
+        ],
+        "settlement": {"state": "completed", "exit_code": 0, "stop_reason": "end_turn"},
+        "expected_exit_code": 0,
+        "expected_persisted_kinds": [
+          "started",
+          "tool",
+          "tool",
+          "tool",
+          "tool",
+          "tool",
+          "tool",
+          "tool",
+          "tool",
+          "tool",
+          "tool",
+          "tool",
+          "tool",
+          "tool",
+          "tool",
+          "completed"
+        ],
+        "expected_stdout_frames": [
+          {"event": "tool", "text": "t1 read completed"},
+          {"event": "tool", "text": "t2 read completed"},
+          {"event": "tool", "text": "t3 read completed"},
+          {"event": "tool", "text": "t4 read completed"},
+          {"event": "tool", "text": "t5 read completed"},
+          {"event": "tool", "text": "t6 read completed"},
+          {"event": "tool", "text": "t7 read completed"},
+          {"event": "tool", "text": "t8 read completed"},
+          {"event": "tool", "text": "t9 read completed"},
+          {"event": "tool", "text": "t10 read completed"},
+          {"event": "tool", "text": "t11 read completed"},
+          {"event": "tool", "text": "t12 read completed"},
+          {"event": "tool", "text": "t14 execute failed"},
+          {"event": "completed", "text": "Prompt exited 0"}
+        ]
+      },
+      "omp_polls": [
+        {
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [
+              {"seq": 1, "turn": 1, "kind": "tool", "text": "t1 read completed"},
+              {"seq": 2, "turn": 1, "kind": "tool", "text": "t2 read completed"},
+              {"seq": 3, "turn": 1, "kind": "tool", "text": "t3 read completed"},
+              {"seq": 4, "turn": 1, "kind": "tool", "text": "t4 read completed"},
+              {"seq": 5, "turn": 1, "kind": "tool", "text": "t5 read completed"},
+              {"seq": 6, "turn": 1, "kind": "tool", "text": "t6 read completed"},
+              {"seq": 7, "turn": 1, "kind": "tool", "text": "t7 read completed"},
+              {"seq": 8, "turn": 1, "kind": "tool", "text": "t8 read completed"},
+              {"seq": 9, "turn": 1, "kind": "tool", "text": "t9 read completed"},
+              {"seq": 10, "turn": 1, "kind": "tool", "text": "t10 read completed"},
+              {"seq": 11, "turn": 1, "kind": "tool", "text": "t11 read completed"},
+              {"seq": 12, "turn": 1, "kind": "tool", "text": "t12 read completed"},
+              {"seq": 13, "turn": 1, "kind": "tool", "text": "t13 read completed"},
+              {"seq": 14, "turn": 1, "kind": "tool", "text": "t14 execute failed"}
+            ]
+          },
+          "expected_delivered": [],
+          "expected_polling_active": true,
+          "expected_next_after": 14
+        },
+        {
+          "expected_after": 14,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "completed", "turn": 1, "stop_reason": "end_turn"},
+            "events": [
+              {"seq": 15, "turn": 1, "kind": "completed", "text": "Prompt exited 0"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 15, "kind": "completed", "text": "Prompt exited 0"}
+          ],
+          "expected_polling_active": false,
+          "expected_next_after": 15
+        }
+      ]
+    },
+    {
+      "name": "counterexample_answer_suppressed_on_runner_vs_buffered_and_flushed_in_omp",
+      "classification": "host_specific_counterexample",
+      "agent": "agy",
+      "description": "Runner suppresses answer frames on stdout and surfaces accumulated answer_tail on settlement; OMP buffers answers across polls and flushes them sorted by seq alongside terminal settlement.",
+      "runner_turn": {
+        "emitted": [
+          {"kind": "answer", "text": "line 1"},
+          {"kind": "diagnostic", "text": "stream interrupted", "extra": {"diagnostic_code": "agy_stream_interrupted", "attention_required": true}},
+          {"kind": "answer", "text": "line 2"}
+        ],
+        "settlement": {"state": "completed", "exit_code": 0, "stop_reason": "end_turn"},
+        "expected_exit_code": 0,
+        "expected_persisted_kinds": [
+          "started",
+          "answer",
+          "diagnostic",
+          "answer",
+          "completed"
+        ],
+        "expected_stdout_frames": [
+          {"event": "diagnostic", "text": "stream interrupted", "diagnostic_code": "agy_stream_interrupted", "attention_required": true},
+          {"event": "completed", "text": "Prompt exited 0", "answer_tail_contains": "line 1\nline 2"}
+        ]
+      },
+      "omp_polls": [
+        {
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "agy", "state": "running", "turn": 1},
+            "events": [
+              {"seq": 1, "turn": 1, "kind": "answer", "text": "line 1"},
+              {"seq": 2, "turn": 1, "kind": "diagnostic", "diagnostic_code": "agy_stream_interrupted", "attention_required": true, "text": "stream interrupted"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 2, "kind": "diagnostic", "text": "stream interrupted", "diagnostic_code": "agy_stream_interrupted", "attention_required": true}
+          ],
+          "expected_polling_active": true,
+          "expected_next_after": 2
+        },
+        {
+          "expected_after": 2,
+          "packet": {
+            "task": {"id": "task-a", "agent": "agy", "state": "completed", "turn": 1, "stop_reason": "end_turn"},
+            "events": [
+              {"seq": 3, "turn": 1, "kind": "answer", "text": "line 2"},
+              {"seq": 4, "turn": 1, "kind": "completed", "text": "Prompt exited 0"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 1, "kind": "answer", "text": "line 1"},
+            {"seq": 3, "kind": "answer", "text": "line 2"},
+            {"seq": 4, "kind": "completed", "text": "Prompt exited 0"}
+          ],
+          "expected_polling_active": false,
+          "expected_next_after": 4
+        }
+      ]
+    },
+    {
+      "name": "counterexample_unknown_turn_dedupe_and_duplicate_events",
+      "classification": "host_specific_counterexample",
+      "agent": "omp",
+      "description": "Runner delivers every emitted and settled unknown frame statelessly; OMP remembers notified turns in attentionTurns and suppresses duplicate same-turn unknown events even after dialogue re-arms polling, while still advancing cursor.",
+      "runner_turn": {
+        "emitted": [
+          {"kind": "unknown", "text": "first unknown", "extra": {"attention_required": true}}
+        ],
+        "settlement": {"state": "unknown", "exit_code": 1, "stop_reason": null, "note": "second unknown"},
+        "expected_exit_code": 1,
+        "expected_persisted_kinds": [
+          "started",
+          "unknown",
+          "unknown"
+        ],
+        "expected_stdout_frames": [
+          {"event": "unknown", "text": "first unknown", "attention_required": true, "turn": 1},
+          {"event": "unknown", "text_contains": "needs initiator attention: second unknown", "attention_required": true, "turn": 1}
+        ]
+      },
+      "omp_polls": [
+        {
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "unknown", "turn": 1},
+            "events": [
+              {"seq": 1, "turn": 1, "kind": "unknown", "turn": 1, "attention_required": true, "text": "first unknown"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 1, "kind": "unknown", "turn": 1, "text": "first unknown", "attention_required": true}
+          ],
+          "expected_polling_active": false,
+          "expected_next_after": 1
+        },
+        {
+          "rearm_dialogue": {"command_id": "rearm-dedupe", "expected_turn": 1, "prompt": "follow-up"},
+          "expected_after": 1,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "unknown", "turn": 1},
+            "events": [
+              {"seq": 2, "turn": 1, "kind": "unknown", "turn": 1, "attention_required": true, "text": "second unknown"}
+            ]
+          },
+          "expected_delivered": [],
+          "expected_polling_active": false,
+          "expected_next_after": 2
+        }
+      ]
+    },
+    {
+      "name": "counterexample_omp_task_snapshot_unknown_fallback",
+      "classification": "host_specific_counterexample",
+      "agent": "omp",
+      "description": "OMP synthesizes one task_snapshot unknown notice when task.state=unknown without an unknown event for that turn, and deduplicates late arrival of that turn's unknown event while advancing cursor; runner has no snapshot synthesis path.",
+      "runner_turn": null,
+      "omp_polls": [
+        {
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "unknown", "turn": 1, "settlement_note": "missing final answer"},
+            "events": []
+          },
+          "expected_delivered": [
+            {"kind": "unknown", "source": "task_snapshot", "turn": 1, "attention_required": true, "text": "missing final answer"}
+          ],
+          "expected_polling_active": false,
+          "expected_next_after": 0
+        },
+        {
+          "rearm_dialogue": {"command_id": "rearm-snapshot", "expected_turn": 1, "prompt": "follow-up"},
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "unknown", "turn": 1, "settlement_note": "missing final answer"},
+            "events": [
+              {"seq": 7, "turn": 1, "kind": "unknown", "turn": 1, "attention_required": true, "text": "missing final answer"}
+            ]
+          },
+          "expected_delivered": [],
+          "expected_polling_active": false,
+          "expected_next_after": 7
+        }
+      ]
+    },
+    {
+      "name": "counterexample_allowlist_closed_and_attention_precedence_divergences",
+      "classification": "host_specific_counterexample",
+      "agent": "omp",
+      "description": "Runner lets attention_required preempt setup/tool/answer/repeated-stage suppression and delivers unclassified outside_turn_activity and closed; OMP restricts to visible kinds (dropping outside_turn_activity, started, tool, closed even with attention_required), enforces stage repeat dedupe despite attention_required, and flushes buffered answers on closed.",
+      "runner_turn": {
+        "emitted": [
+          {"kind": "stage", "text": "phase1"},
+          {"kind": "outside_turn_activity", "text": "background ping"},
+          {"kind": "started", "text": "urgent start", "extra": {"attention_required": true}},
+          {"kind": "tool", "text": "t1 read ok", "extra": {"attention_required": true}},
+          {"kind": "answer", "text": "urgent ans", "extra": {"attention_required": true}},
+          {"kind": "stage", "text": "phase1", "extra": {"attention_required": true}},
+          {"kind": "closed", "text": "closed notice"}
+        ],
+        "settlement": {"state": "completed", "exit_code": 0, "stop_reason": "end_turn"},
+        "expected_exit_code": 0,
+        "expected_persisted_kinds": [
+          "started",
+          "stage",
+          "outside_turn_activity",
+          "started",
+          "tool",
+          "answer",
+          "stage",
+          "closed",
+          "completed"
+        ],
+        "expected_stdout_frames": [
+          {"event": "stage", "text": "phase1"},
+          {"event": "outside_turn_activity", "text": "background ping"},
+          {"event": "started", "text": "urgent start", "attention_required": true},
+          {"event": "tool", "text": "t1 read ok", "attention_required": true},
+          {"event": "answer", "text": "urgent ans", "attention_required": true},
+          {"event": "stage", "text": "phase1", "attention_required": true},
+          {"event": "closed", "text": "closed notice"},
+          {"event": "completed", "text": "Prompt exited 0", "answer_tail_contains": "urgent ans"}
+        ]
+      },
+      "omp_polls": [
+        {
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [
+              {"seq": 1, "turn": 1, "kind": "stage", "text": "phase1"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 1, "kind": "stage", "text": "phase1"}
+          ],
+          "expected_polling_active": true,
+          "expected_next_after": 1
+        },
+        {
+          "expected_after": 1,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "running", "turn": 1},
+            "events": [
+              {"seq": 2, "turn": 1, "kind": "outside_turn_activity", "text": "background ping"},
+              {"seq": 3, "turn": 1, "kind": "started", "attention_required": true, "text": "urgent start"},
+              {"seq": 4, "turn": 1, "kind": "tool", "attention_required": true, "text": "t1 read ok"},
+              {"seq": 5, "turn": 1, "kind": "answer", "attention_required": true, "text": "urgent ans"},
+              {"seq": 6, "turn": 1, "kind": "stage", "attention_required": true, "text": "phase1"}
+            ]
+          },
+          "expected_delivered": [],
+          "expected_polling_active": true,
+          "expected_next_after": 6
+        },
+        {
+          "expected_after": 6,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "closed", "turn": 1},
+            "events": [
+              {"seq": 7, "turn": 1, "kind": "closed", "text": "closed notice"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 5, "kind": "answer", "text": "urgent ans", "attention_required": true}
+          ],
+          "expected_polling_active": false,
+          "expected_next_after": 7
+        }
+      ]
+    },
+    {
+      "name": "counterexample_pending_intervention_cancelled_keeps_omp_polling",
+      "classification": "host_specific_counterexample",
+      "agent": "omp",
+      "description": "When cancelled arrives with intervention.status=pending, runner exits 0 after emitting cancelled with next_action mentioning intervene, whereas OMP keeps polling active for the authorized target turn.",
+      "runner_turn": {
+        "pending_intervention": true,
+        "emitted": [],
+        "settlement": {"state": "cancelled", "exit_code": 0, "stop_reason": "cancelled"},
+        "expected_exit_code": 0,
+        "expected_persisted_kinds": [
+          "started",
+          "cancelled"
+        ],
+        "expected_stdout_frames": [
+          {"event": "cancelled", "text": "Prompt exited 0", "next_action_contains": "intervene", "turn": 1}
+        ]
+      },
+      "omp_polls": [
+        {
+          "expected_after": 0,
+          "packet": {
+            "task": {"id": "task-a", "agent": "omp", "state": "cancelled", "turn": 1, "intervention": {"status": "pending"}},
+            "events": [
+              {"seq": 1, "turn": 1, "kind": "cancelled", "turn": 1, "text": "Prompt exited 0"}
+            ]
+          },
+          "expected_delivered": [
+            {"seq": 1, "kind": "cancelled", "turn": 1, "text": "Prompt exited 0"}
+          ],
+          "expected_polling_active": true,
+          "expected_next_after": 1
+        }
+      ]
+    }
+  ]
+}
