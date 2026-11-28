@@ -467,13 +467,7 @@ Not covered: automatic wakeup after leaving the active collaboration, restart re
 
 ## Reproducing local tests
 
-On a POSIX host with Python 3.9+ and Node:
-
-```sh
-mkdir -p "$HOME/.hermes/cache/scratch"
-TMPDIR="$HOME/.hermes/cache/scratch" PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -v
-node --check remote-client.cjs
-```
+For default offline checks on POSIX with Python 3.9+ and Node, follow [Local checks](CONTRIBUTING.md#local-checks). These checks use the system temporary directory or an existing private `TMPDIR`; no Hermes cache directory is required.
 
 Unit tests use fake transports and do not require model credentials. Live verification requires existing authorized ACPX/CLI authentication and isolated workspaces; do not replay uncertain business tasks just to repeat a smoke test.
 

@@ -20,7 +20,7 @@ node --check remote-client.cjs
 git diff --check
 ```
 
-The optional native integration creates and closes owned local ACPX sessions using a clearly synthetic ACP endpoint and isolated HOME; it makes no provider call:
+The optional native integration creates and closes owned local ACPX sessions using a synthetic ACP endpoint; it makes no provider call. Unlike the offline checks above, `test_native_shared` and `test_native_skills` require `.hermes/cache/scratch` to exist under the test process's `HOME`. Use a disposable test `HOME`, not your active profile, and create that directory there before opting in:
 
 ```sh
 RUN_NATIVE_ACPX_TESTS=1 python3 -B -m unittest -v test_native_shared
