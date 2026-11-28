@@ -5,6 +5,9 @@ import re
 import shutil
 import subprocess
 
+# Recovery operations that finalize a task rather than just inspect it.
+FINALIZING_OPERATIONS = frozenset({'close', 'reconcile', 'release_only'})
+
 try:
     from .backends import AGY_MODES
     from .events import SESSION_UPDATE_KINDS, TOOL_KINDS, TOOL_STATUSES

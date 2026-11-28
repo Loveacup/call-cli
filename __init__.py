@@ -11,7 +11,7 @@ from .native_continuity import NativeStore as Store
 from .transport import device_identity
 from .backends import BACKENDS, prepare_start
 from .skills import SKILLS_SCHEMA
-from .recovery import diagnostic_projection, lost_runner_settlement_projection, recovery_card, resource_recovery_projection
+from .recovery import FINALIZING_OPERATIONS, diagnostic_projection, lost_runner_settlement_projection, recovery_card, resource_recovery_projection
 
 SCHEMA={
     'name':'call_cli',
@@ -186,7 +186,7 @@ class Coordinator:
             receipt = settle_lost_runner(store, origin, tid, args.get('expected_turn'))
             current, release_receipt = store.recovery_snapshot(tid, origin)
             return lost_runner_settlement_projection(current, receipt, release_receipt, task_id=tid)
-        if action in {'close','reconcile','release_only'}:
+        if action in FINALIZING_OPERATIONS:
             toolchain_bin = self.ctx.get_config('local_toolchain_bin', '')
             backend = None
             if toolchain_bin:

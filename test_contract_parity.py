@@ -207,3 +207,16 @@ class AgyModeSetTests(unittest.TestCase):
             expected = 1 if name == 'backends.py' else 0
             self.assertEqual(_read(name).count(literal), expected, f'{name} redeclares AGY_MODES')
             self.assertNotIn('_ALLOWED_AGY_MODES', _read(name), f'{name} keeps a private AGY mode alias')
+
+
+class FinalizingOperationSetTests(unittest.TestCase):
+    """Recovery operations that finalize a task are declared once in recovery.py."""
+
+    def test_finalizing_operations_have_one_declaration(self):
+        from recovery import FINALIZING_OPERATIONS
+        self.assertEqual(FINALIZING_OPERATIONS, frozenset({'close', 'reconcile', 'release_only'}))
+        pattern = re.compile(r"\{'close',\s*'reconcile',\s*'release_only'\}")
+        for name in ('__init__.py', 'release.py', 'collab.py', 'omp_bridge.py', 'recovery.py'):
+            expected = 1 if name == 'recovery.py' else 0
+            self.assertEqual(len(pattern.findall(_read(name))), expected,
+                             f'{name} redeclares the finalizing operations')

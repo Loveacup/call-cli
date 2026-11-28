@@ -12,10 +12,10 @@ import time
 
 try:
     from .bridge import Store, Origin, TurnFence, UNDELIVERED_PERMISSION_STATES
-    from .recovery import _is_settled_missing_final, _runner_inactive, inspect_runner_liveness, recovery_card
+    from .recovery import FINALIZING_OPERATIONS, _is_settled_missing_final, _runner_inactive, inspect_runner_liveness, recovery_card
 except ImportError:
     from bridge import Store, Origin, TurnFence, UNDELIVERED_PERMISSION_STATES
-    from recovery import _is_settled_missing_final, _runner_inactive, inspect_runner_liveness, recovery_card
+    from recovery import FINALIZING_OPERATIONS, _is_settled_missing_final, _runner_inactive, inspect_runner_liveness, recovery_card
 
 
 def canonical(value):
@@ -805,7 +805,7 @@ def recover_native(store, origin, task_id, expected_turn, operation, backend=Non
     task = native
     if expected_turn is None or type(expected_turn) is not int or task['turn'] != expected_turn:
         raise ValueError('Recovery requires the observed expected_turn')
-    if operation not in {'close', 'reconcile', 'release_only'}:
+    if operation not in FINALIZING_OPERATIONS:
         raise ValueError('Unsupported recovery operation')
     if not release_only and not store._allows(Origin(**task.get('controller', task['origin'])).key(), origin):
         raise PermissionError('Former controller has inspection rights only')
