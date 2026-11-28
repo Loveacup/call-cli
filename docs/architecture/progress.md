@@ -126,3 +126,25 @@
 - [x] **可执行切片与并行安全**：`S01`–`S10` 按 Low -> High 风险排序，均附齐 7 项必填属性与“源码 / 离线单测 / 合成或原生探针 / 宿主实装加载”四层分立验收标准，同 Wave 写面无重叠，兼容 `git_worktree.py` 与 `Store._check_writers`。
 - [x] **待决项显式挂起**：`D1`–`D6` 全部标记为 **`待确认`**，未越权替 PM/用户拍板（例如 `D1` `fs/*` cwd、`D2` OAR 收敛、`D3` V1 兼容期、`D5` 补丁退场、`D6` `SECURITY.md` 与 CI）。
 - [x] **Stage 2 (`v1.0`) 进展追踪与写面矩阵回填完成（Commit 2: `78ebdff`）、`v1.1` 独立基线证据对账完成（Commit 3: `1d3b4dd`）、Round 1 测试隔离复审与 680 基线对账完成（Commit 4: `b5ee271`、Commit 5: `8ec7023`）及 Batch `1.3` `ONS` `b4bcca2..6843cd9` 独立复审入账（`v1.4`）**：已记录 Commit 1 (`176e044`)、Commit 2 (`78ebdff335c14ae754146f73e18cf304714bb089`)、Commit 3 (`1d3b4dd8e614516923cfca805257bcc76062ae53`)、Commit 4 (`b5ee271` / `b5ee271caf6fd1b9a0e65cb57a0017ef445572b4`) 与 Commit 5 (`8ec7023` / `8ec7023f78a2f164e00ee67c1b78a68a851ea58`) 实测状态，完成三层干净 `HOME`/`TMPDIR` 基线对账（严格区隔未改动原版 `b4bcca2` `71` 个 setup `FileNotFoundError` + `2` 项 Node 失败 vs 未合入隔离提交 `b26d3b3` `Ran 680 tests in 852.386s, OK (skipped=18)` + Node `123 tests, 121 pass, 2 skipped` vs 未合入 `ONS` `b4bcca2..6843cd9` Node `121 pass / 2 skipped` + OCS 沙盒 `60 tests in 5.408s, OK` + 203 项定向测试通过，且候选 Python 全套仍显式标注为`仍在跑`），并在 [independent-reviews.md](independent-reviews.md) 登记 Round 1 全部三批候选（`1.1` `9d3050d`、`1.2` `b26d3b3`、`1.3` `b4bcca2..6843cd9` [含 `9f773f3`]，均未合入 `architecture/ocs`）独立复审 **PASS** 结论。
+
+---
+
+## 5. 整合推进现状（`architecture/integration`，未推送）
+
+协调者在 `architecture/integration` 上按批合入并独立复跑，基线仍是 `b4bcca2`；每批均为独立 commit：
+
+- `b26d3b3` 离线测试隔离（`test_runner.py` / `test_updates.py` 移除宿主 scratch 依赖）
+- `e1b00bd` 安全口径改为指向 `docs/configuration.md`，未改权限或运行行为
+- `6843cd9` 公开投影规范化，附 `PublicTaskProjectionContractTests`（4 项）
+- `3c1ad9f` 跨语言事件投递契约夹具与两侧真实入口测试（零产品改动）
+- `43bdaf7` 三处 `runtime_links` 拼装收敛为一个内部 helper
+- `208dcc2` `request_scope` 成为等待上下文的唯一公共 seam，`omp_bridge` 不再导入 `collab` 私有 contextvar
+- `3d2a195` `READ_ONLY_ACTIONS` 单一来源，消除 `collab` / `omp_bridge` / `native_continuity` 三处字面量重复
+- `4e0ade8` 离线 CI 文件随集成分支携带（远端 `main` 已启用并实测通过）
+
+当前实测：全量 Python `Ran 695 tests in 836.422s, OK (skipped=18)`；Node `124 tests, 122 pass, 2 skip, 0 fail`。
+
+已评估但**不**合并的两处：
+
+- `agy_native.py:2693` 手写的 600s 复核计时与 `events.ReviewTracker` 语义并不相同（本处 `notice_kind` 只有 `quiet` / `checkpoint`，另有 `owner.review_blocked` 与 `state == 'running'` 前置条件）。合并会改变对外事件字段，按「不为形式统一而合并语义不同的概念」保留现状。
+- `agy_dynamic.py` 对 `agy_native` 的 24 个私有符号依赖属于 `S08` 范围，须与内部拆解一并处理，本轮未单独改动。
