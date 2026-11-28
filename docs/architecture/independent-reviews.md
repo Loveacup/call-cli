@@ -206,7 +206,7 @@ index 893e786..4c9f8f9 100644
 ### 3.4 独立隔离实测与三层干净 `HOME` 口径对照
 
 - **Coordinator Node 全套（`6843cd9`）**：**`121 pass / 2 skipped`**（exit `0`）；
-- **候选 Python 全套（`6843cd9`）**：**`仍在跑`（explicitly NOT claimed finished or green）**；
+- **候选 Python 全套（`6843cd9` 叠加 `b26d3b3` 的 3 个不相交夹具文件）**：干净 `HOME`/`HERMES_HOME`/`TMPDIR` 下实测 **`Ran 684 tests in 840.489s, OK (skipped=18)`（exit `0`）**；同环境 Node 全套 **`123 tests, 121 pass, 2 skipped, 0 fail`**（exit `0`）。本行由协调者在固定树上独立复跑得出，取代此前的「仍在跑」占位状态，未改写 OCS 原判定；
 - **OCS `/tmp` 孤立沙盒（`6843cd9` 叠加 `b26d3b3` 的 3 个不相交夹具文件，运行于空 `HOME` + 空 `TMPDIR`）**：`test_bridge.PublicTaskProjectionContractTests` + `test_plugin` + `test_collab` 实测 **`Ran 60 tests in 5.408s, OK`**（`EMPTY_HOME_ENTRIES=0`、`ISOLATED_TMP_ENTRIES=0`）；
 - **跨模块定向测试实测**：在 `test_bridge`、`test_omp_bridge`、`test_recovery_status`、`test_recovery_card`、`test_safe_diagnostics`、`test_release_routes`、`test_review_findings` 共计 `207` 项中 **`203`** 项通过（未叠加 `b26d3b3` 夹具前仅 4 项因 `test_runner.py:34` 硬编码 `.hermes/cache/scratch` 失败）；
 - **对比边界（绝不混同）**：仍保持与未改动原版 `b4bcca2`（裸干净 `HOME`/`TMPDIR` 下 `71` 个 setup `FileNotFoundError` + `2` 项 Node 失败；预建 `.hermes/cache/scratch` 下 Node `121 pass / 0 fail / 2 skip`）及未合入隔离提交 `b26d3b3`（`Ran 680 tests in 852.386s, OK (skipped=18)` + Node `123 tests, 121 pass, 2 skipped`）严格区隔。
