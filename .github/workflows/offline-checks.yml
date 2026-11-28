@@ -1,0 +1,66 @@
+name: offline checks
+
+# Pure-offline guard rails: standard library only, no network calls, no secrets.
+# Scope is the directed suite recorded in VERIFICATION.md so the gate is green on
+# the current default branch. Widen to full `unittest discover` once the
+# test-isolation work lands.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # HEAD^ must exist so the whitespace check can compare the pushed commit.
+          fetch-depth: 2
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Reject conflict markers and whitespace errors
+        run: |
+          set -euo pipefail
+          if grep -rIn -E '^(<<<<<<< |>>>>>>> )' \
+               --include='*.py' --include='*.cjs' --include='*.mjs' --include='*.js' .; then
+            echo '::error::conflict markers found in tracked sources'
+            exit 1
+          fi
+          # Only the pushed commit is checked; earlier history is not rewritten.
+          git diff --check HEAD^ HEAD
+
+      - name: Python offline suite
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.hermes/cache/scratch"
+          python3 -B -m unittest -q \
+            test_agy test_agy_dynamic test_backends test_bridge test_plugin \
+            test_omp_bridge test_collab test_release_only test_release \
+            test_release_toolchain test_close_safety test_recovery_card \
+            test_review_release_only test_writer_recovery test_recovery_status \
+            test_review_findings test_agy_invalid_output \
+            test_history_status_diagnostic test_native_history_candidate \
+            test_navigation_protocol
+
+      - name: Node offline suite
+        run: |
+          set -euo pipefail
+          node --test test_skill_stage.cjs test_shared_prompt.cjs test_models.cjs \
+            test_codex_ssh.cjs test_omp_extension.mjs test_control_identity.cjs
