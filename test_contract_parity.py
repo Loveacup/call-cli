@@ -194,3 +194,16 @@ class SettledStateSetTests(unittest.TestCase):
             expected = 1 if name == 'bridge.py' else 0
             self.assertEqual(len(pattern.findall(_read(name))), expected,
                              f'{name} redeclares the settled state set')
+
+
+class AgyModeSetTests(unittest.TestCase):
+    """AGY execution modes are declared once in backends.py."""
+
+    def test_agy_modes_have_one_declaration(self):
+        from backends import AGY_MODES
+        self.assertEqual(AGY_MODES, frozenset({'single', 'swarm', 'teamwork', 'dynamic'}))
+        literal = "{'single', 'swarm', 'teamwork', 'dynamic'}"
+        for name in ('recovery.py', 'collab.py', 'omp_bridge.py', 'agy.py', 'agy_dynamic.py', 'backends.py'):
+            expected = 1 if name == 'backends.py' else 0
+            self.assertEqual(_read(name).count(literal), expected, f'{name} redeclares AGY_MODES')
+            self.assertNotIn('_ALLOWED_AGY_MODES', _read(name), f'{name} keeps a private AGY mode alias')

@@ -6,8 +6,10 @@ import shutil
 import subprocess
 
 try:
+    from .backends import AGY_MODES
     from .events import SESSION_UPDATE_KINDS, TOOL_KINDS, TOOL_STATUSES
 except ImportError:
+    from backends import AGY_MODES
     from events import SESSION_UPDATE_KINDS, TOOL_KINDS, TOOL_STATUSES
 
 _ALLOWED_AGENTS = frozenset({'omp', 'codex', 'pi', 'agy'})
@@ -42,7 +44,6 @@ _PS_ROW_RE = re.compile(
     r'(?:\s+(.*))?$'
 )
 _SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
-_ALLOWED_AGY_MODES = frozenset({'single', 'swarm', 'teamwork', 'dynamic'})
 _ALLOWED_NATIVE_PHASES = frozenset({
     'initializing', 'foreground', 'background_pending',
     'settled', 'cancelled', 'unknown', 'dynamic_pending',
@@ -265,7 +266,7 @@ def diagnostic_projection(task):
 
     return {
         'agent': _enum_or_default(task.get('agent'), _ALLOWED_AGENTS, 'unknown'),
-        'agy_mode': _enum_or_default(task.get('agy_mode'), _ALLOWED_AGY_MODES, None, allow_none=True),
+        'agy_mode': _enum_or_default(task.get('agy_mode'), AGY_MODES, None, allow_none=True),
         'native_phase': _enum_or_default(task.get('native_phase'), _ALLOWED_NATIVE_PHASES, None, allow_none=True),
         'stop_reason': _enum_or_default(task.get('stop_reason'), _ALLOWED_STOP_REASONS, 'other', allow_none=True),
         'exit_code': exit_code if type(exit_code) is int else None,

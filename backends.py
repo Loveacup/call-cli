@@ -7,6 +7,9 @@ A backend need not use ACPX. Register it here and ship its module with the runne
 from __future__ import annotations
 from dataclasses import dataclass
 import re
+
+# AGY execution modes; the routing branch and the redaction whitelist share this set.
+AGY_MODES = frozenset({'single', 'swarm', 'teamwork', 'dynamic'})
 try:
     from .acpx_backend import AcpxBackend
     from .agy import AgyBackend
@@ -115,7 +118,7 @@ def prepare_start(agent, model=None, effort=None, agy_approval=None, *, agy_swar
             if agy_swarm is None and agy_mode is None:
                 agy_swarm = 'off'
     if agy_mode is not None:
-        if agent != 'agy' or agy_mode not in {'single', 'swarm', 'teamwork', 'dynamic'}:
+        if agent != 'agy' or agy_mode not in AGY_MODES:
             raise ModelSelectionError('Unsupported explicit AGY mode')
         route = 'off' if agy_mode == 'single' else 'native'
         if agy_swarm is not None and agy_swarm != route:
