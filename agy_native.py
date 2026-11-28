@@ -9,14 +9,14 @@ import hashlib
 import unicodedata
 
 try:
-    from .events import (EventDecoder, SESSION_UPDATE_KINDS, TOOL_STATUSES,
-                         safe_tool_id, safe_tool_kind, safe_tool_name)
+    from .events import (EventDecoder, SESSION_UPDATE_KINDS, SUBSTANTIVE_EVENT_KINDS,
+                         TOOL_STATUSES, safe_tool_id, safe_tool_kind, safe_tool_name)
     from .transport import command, protocol_prompt
     from .skills import stage, guidance
     from .updates import device_lock
 except ImportError:
-    from events import (EventDecoder, SESSION_UPDATE_KINDS, TOOL_STATUSES,
-                        safe_tool_id, safe_tool_kind, safe_tool_name)
+    from events import (EventDecoder, SESSION_UPDATE_KINDS, SUBSTANTIVE_EVENT_KINDS,
+                        TOOL_STATUSES, safe_tool_id, safe_tool_kind, safe_tool_name)
     from transport import command, protocol_prompt
     from skills import stage, guidance
     from updates import device_lock
@@ -2035,7 +2035,7 @@ def _salvage_wire_signals(updates):
         if kind in {'tool_call', 'user_message_chunk'}:
             if dec.pending and not pending_question(dec):
                 for ev_kind, ev_text in dec.finish():
-                    if ev_kind in {'stage', 'question', 'skill', 'answer'}:
+                    if ev_kind in SUBSTANTIVE_EVENT_KINDS:
                         signals.append((ev_kind, ev_text))
             else:
                 dec.pending = ''
@@ -2054,7 +2054,7 @@ def _salvage_wire_signals(updates):
             dec.pending_overflow |= len(part) > remaining
             if ended:
                 for ev_kind, ev_text in dec.finish():
-                    if ev_kind in {'stage', 'question', 'skill', 'answer'}:
+                    if ev_kind in SUBSTANTIVE_EVENT_KINDS:
                         signals.append((ev_kind, ev_text))
     return signals
 
@@ -2583,7 +2583,7 @@ def run_native(store, task, emit, policy):
                     if tid:
                         seen_tools[tid] = text
                         emitted_tool_summary_by_id[tid] = text
-                elif kind in {'stage', 'question', 'skill', 'answer'}:
+                elif kind in SUBSTANTIVE_EVENT_KINDS:
                     if kind == 'question' and (suppress_resurrected_q or historical_prior_seq) and text in emitted_questions_turn:
                         return
                     if historical_prior_seq and kind in {'stage', 'skill', 'answer'}:

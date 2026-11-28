@@ -13,7 +13,7 @@ try:
         _prior_turn_tool_ids, _reconcile_drained, _retry_pipe_tool_ids, _safe_tool_status,
         _salvage_wire_signals, _slice_after_prompt_boundary, _updates_have_fatal,
     )
-    from .events import EventDecoder, ReviewTracker, TOOL_STATUSES, safe_tool_id
+    from .events import EventDecoder, ReviewTracker, SUBSTANTIVE_EVENT_KINDS, TOOL_STATUSES, safe_tool_id
     from .transport import protocol_prompt
     from .skills import guidance
     from .backends import TurnResult
@@ -31,7 +31,7 @@ except ImportError:
         _prior_turn_tool_ids, _reconcile_drained, _retry_pipe_tool_ids, _safe_tool_status,
         _salvage_wire_signals, _slice_after_prompt_boundary, _updates_have_fatal,
     )
-    from events import EventDecoder, ReviewTracker, TOOL_STATUSES, safe_tool_id
+    from events import EventDecoder, ReviewTracker, SUBSTANTIVE_EVENT_KINDS, TOOL_STATUSES, safe_tool_id
     from transport import protocol_prompt
     from skills import guidance
     from backends import TurnResult
@@ -218,7 +218,7 @@ def run_dynamic(store, task, owner, emit, policy, binding, token, baseline, unlo
          interaction_seq=interaction)
     emitted_signals_by_seq = {}
     def _emit_tracked(kind, text, *, interaction_seq=0, **extra):
-        if kind in {'stage', 'question', 'skill', 'answer'}:
+        if kind in SUBSTANTIVE_EVENT_KINDS:
             emitted_signals_by_seq.setdefault(interaction_seq, set()).add((kind, text))
         emit(kind, text, interaction_seq=interaction_seq, **extra)
     if resumed:

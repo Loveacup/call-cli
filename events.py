@@ -6,6 +6,9 @@ QUIET_REVIEW_SECONDS = 600
 # history replay all validate against these sets, so a new upstream value is added once.
 SESSION_UPDATE_KINDS = frozenset({'user_message_chunk', 'agent_message_chunk', 'tool_call'})
 TOOL_STATUSES = frozenset({'pending', 'in_progress', 'completed', 'failed'})
+# Events that carry agent progress rather than tool churn; replay extraction and
+# dynamic signal tracking classify on exactly these.
+SUBSTANTIVE_EVENT_KINDS = frozenset({'stage', 'question', 'skill', 'answer'})
 ROUTINE_DIAGNOSTIC_REASONS = frozenset({
     'record_observed',
     'submission_attempted',

@@ -155,12 +155,14 @@ class ProtocolValueSetTests(unittest.TestCase):
         from events import SESSION_UPDATE_KINDS, TOOL_STATUSES
         self.assertEqual(SESSION_UPDATE_KINDS, frozenset({'user_message_chunk', 'agent_message_chunk', 'tool_call'}))
         self.assertEqual(TOOL_STATUSES, frozenset({'pending', 'in_progress', 'completed', 'failed'}))
-        from events import TOOL_KINDS
+        from events import SUBSTANTIVE_EVENT_KINDS, TOOL_KINDS
+        self.assertEqual(SUBSTANTIVE_EVENT_KINDS, frozenset({'stage', 'question', 'skill', 'answer'}))
         self.assertEqual(len(TOOL_KINDS), 10)
         for name in ('recovery.py', 'agy_native.py', 'agy_dynamic.py', 'bridge.py', 'collab.py', 'omp_bridge.py'):
             text = _read(name)
             self.assertNotIn("'switch_mode', 'other'", text, f'{name} redeclares TOOL_KINDS')
             self.assertNotIn('_ALLOWED_TOOL_KINDS', text, f'{name} keeps a private tool-kind alias')
+            self.assertNotIn("'stage', 'question', 'skill', 'answer'", text, f'{name} redeclares SUBSTANTIVE_EVENT_KINDS')
             self.assertNotIn("'in_progress', 'completed', 'failed'", text, f'{name} redeclares TOOL_STATUSES')
             self.assertNotIn('_KNOWN_TOOL_STATUSES', text, f'{name} keeps a private tool-status alias')
             self.assertNotIn('_ALLOWED_TOOL_STATUSES', text, f'{name} keeps a private tool-status alias')
