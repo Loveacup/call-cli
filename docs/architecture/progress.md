@@ -149,11 +149,12 @@
 - `32012e2` `UNDELIVERED_PERMISSION_STATES` 单一来源（`bridge` 两处准入判据与 `release` 释放改写）
 - `fb5a2ae` `SETTLED_STATES` 单一来源（`bridge` 干预结算、`native_continuity` 交接前置、`runner` 退出码、`__init__` 干预提示）
 - `d654779` `AGY_MODES` 单一来源（`backends` 路由校验与 `recovery` 脱敏白名单）
+- `f62c04f` `FINALIZING_OPERATIONS` 单一来源（`__init__` 路由分支与 `release` 操作白名单）
 - `1c08084` 传输探针预算修复，消除 `test_remote_client` 的高频假失败（详见 `S07` 条目）
 
 当前实测：全量 Python `Ran 698 tests in 859.354s, OK (skipped=18)`；Node `124 tests, 122 pass, 2 skip, 0 fail`。
 
-尚未收敛的重复字面量候选（本轮已扫描、未改）：终结动作 `{'close','reconcile','release_only'}` 2 处（`__init__` 路由分支与 `release` 操作白名单）。另有两处四元组 `{'completed','waiting_reply','cancelled','unknown'}`（`bridge` 控制器接管、`release` 释放前置）与 `SETTLED_STATES` 不同——含 `unknown` 时表示结果未定，仍需阻断，故不合并。这些需逐处核对语义后再决定，不按成员相同直接合并。
+本轮扫描出的四组重复协议字面量（只读状态、活跃状态、未送出权限状态、已结算状态、AGY 模式、终结操作）已全部收敛为单一来源，各自配有反证门禁。另有两处四元组 `{'completed','waiting_reply','cancelled','unknown'}`（`bridge` 控制器接管、`release` 释放前置）与 `SETTLED_STATES` 不同——含 `unknown` 时表示结果未定，仍需阻断，故不合并。这些需逐处核对语义后再决定，不按成员相同直接合并。
 
 `bridge.py` 中另有两处的成员与 `UNDELIVERED_PERMISSION_STATES` 相近，但语义更宽，**有意不合并**：`native_input_seal` 用的 `{'pending','decided','send_started','unknown'}` 表达的是“尚未终结”（`unknown` 已送出但结果未知，仍需阻断封印）；`{'send_started':'decided','returned':'send_started'}` 是状态转移表，不是集合。
 
