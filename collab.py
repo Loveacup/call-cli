@@ -48,6 +48,15 @@ class _Store(Store):
         return self._release_authorized(self.get(task_id), origin)
 
 
+def _public_task_with_links(task):
+    """Standalone public projection plus the top-level runtime links its readers rely on.
+
+    `Collaboration.public` deliberately omits these links, so this stays a separate
+    helper rather than a flag on the projection itself.
+    """
+    return dict(project_public_task(task, surface='standalone'), runtime_links=build_runtime_links(task))
+
+
 class Collaboration:
     def __init__(self, db=DEFAULT_DB, *, launch=None, control=None, lock=None, read_only=False):
         self.store = _Store(db, read_only=read_only)
@@ -140,14 +149,14 @@ class Collaboration:
         task = self.store.get(task_id, origin)
         from recovery import recovery_card
         host = 'omp-extension' if origin.profile == 'omp-extension' else 'standalone'
-        return dict(project_public_task(task, surface='standalone'), runtime_links=build_runtime_links(task),
+        return dict(_public_task_with_links(task),
                     recovery=recovery_card(task, self.store.path, host=host))
 
     def events(self, client, task_id, after=0):
         return self.store.events(task_id, self.origin(client), after)
 
     def list(self, client, group=None):
-        return [dict(project_public_task(t, surface='standalone'), runtime_links=build_runtime_links(t))
+        return [_public_task_with_links(t)
                 for t in self.store.list(self.origin(client), group=group)]
 
     def recovery_status(self, client, task_id):
@@ -249,7 +258,7 @@ class Collaboration:
         receipt = release_only_task(self.store, origin, task_id, expected_turn, abandon=abandon)
         task = self.store.release_target(task_id, origin)
         host = 'omp-extension' if origin.profile == 'omp-extension' else 'standalone'
-        return dict(project_public_task(task, surface='standalone'), runtime_links=build_runtime_links(task),
+        return dict(_public_task_with_links(task),
                     recovery=recovery_card(task, host=host), close_receipt=public_close_receipt(receipt))
 
     def close(self, client, task_id):
