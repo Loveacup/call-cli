@@ -1,0 +1,124 @@
+"""Offline contract-parity gate.
+
+These assertions freeze the relationships between the four places that declare
+what a client may ask for: the Hermes plugin JSON schema, the OMP bridge
+allowlist, the OMP extension action/field sets, and the Markdown links shipped
+with the repository.
+
+The sets are not forced to be equal. Hosts genuinely differ: the standalone
+bridge exposes `wait` with its `timeout`, and the OMP extension does not yet
+implement `reconcile`. Recording those differences as exact constants is the
+point of this test - adding an action, dropping one, or widening a payload
+fails here until someone states the change deliberately.
+"""
+
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent
+
+# Exact, intentional capability gaps between surfaces.
+BRIDGE_ONLY_ACTIONS = frozenset({"wait"})
+PLUGIN_ONLY_ACTIONS = frozenset({"reconcile"})
+EXTENSION_MISSING_ACTIONS = frozenset({"reconcile"})
+BRIDGE_ONLY_FIELDS = frozenset({"timeout"})
+
+
+def _read(relative):
+    path = ROOT / relative
+    if not path.is_file():
+        raise AssertionError(f"contract source missing: {relative}")
+    return path.read_text(encoding="utf-8")
+
+
+def plugin_actions():
+    text = _read("__init__.py")
+    match = re.search(r"'action'\s*:\s*\{[^}]*?'enum'\s*:\s*\[([^\]]*)\]", text, re.S)
+    if match is None:
+        raise AssertionError("could not locate the plugin action enum in __init__.py")
+    return frozenset(re.findall(r"'([A-Za-z_]+)'", match.group(1)))
+
+
+def bridge_actions_and_fields():
+    text = _read("omp_bridge.py")
+    match = re.search(r"allowed\s*=\s*\{\s*'start'\s*:.*?\n\s{8}\}", text, re.S)
+    if match is None:
+        raise AssertionError("could not locate the OMP bridge allowlist in omp_bridge.py")
+    block = match.group(0)
+    actions = frozenset(re.findall(r"'([A-Za-z_]+)'\s*:\s*\{", block))
+    fields = set()
+    for group in re.findall(r"'[A-Za-z_]+'\s*:\s*\{([^}]*)\}", block):
+        fields.update(re.findall(r"'([A-Za-z_]+)'", group))
+    if not actions:
+        raise AssertionError("bridge allowlist parsed empty")
+    return actions, frozenset(fields)
+
+
+def extension_actions_and_fields():
+    text = _read("omp-extension.mjs")
+    actions = re.search(r"const actions = new Set\(\[([^\]]*)\]", text)
+    fields = re.search(r"const fields = new Set\(\[([^\]]*)\]", text)
+    if actions is None or fields is None:
+        raise AssertionError("could not locate the OMP extension action/field sets")
+    return (
+        frozenset(re.findall(r"'([A-Za-z_]+)'", actions.group(1))),
+        frozenset(re.findall(r"'([A-Za-z_]+)'", fields.group(1))),
+    )
+
+
+def markdown_relative_links():
+    missing = []
+    total = 0
+    for path in sorted(ROOT.rglob("*.md")):
+        if any(part in {".git", "node_modules"} for part in path.parts):
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for match in re.finditer(r"\]\(([^)\s]+)\)", text):
+            target = match.group(1)
+            if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", target) or target.startswith("#"):
+                continue
+            relative = target.split("#")[0]
+            if not relative:
+                continue
+            total += 1
+            if not (path.parent / relative).resolve().exists():
+                missing.append(f"{path.relative_to(ROOT)} -> {target}")
+    return total, missing
+
+
+class ContractParityTests(unittest.TestCase):
+    def test_plugin_and_bridge_actions_differ_only_where_documented(self):
+        plugin = plugin_actions()
+        bridge, _ = bridge_actions_and_fields()
+        self.assertTrue(plugin, "plugin action enum parsed empty")
+        self.assertEqual(bridge - plugin, set(BRIDGE_ONLY_ACTIONS))
+        self.assertEqual(plugin - bridge, set(PLUGIN_ONLY_ACTIONS))
+
+    def test_extension_never_claims_actions_the_plugin_lacks(self):
+        plugin = plugin_actions()
+        extension, _ = extension_actions_and_fields()
+        self.assertTrue(extension, "extension action set parsed empty")
+        self.assertEqual(extension - plugin, set())
+        self.assertEqual(plugin - extension, set(EXTENSION_MISSING_ACTIONS))
+
+    def test_bridge_only_sends_fields_the_extension_knows(self):
+        _, bridge_fields = bridge_actions_and_fields()
+        _, extension_fields = extension_actions_and_fields()
+        self.assertTrue(extension_fields, "extension field set parsed empty")
+        self.assertEqual(bridge_fields - extension_fields, set(BRIDGE_ONLY_FIELDS))
+
+    def test_security_guidance_does_not_restate_stale_approval_defaults(self):
+        text = _read("SECURITY.md")
+        self.assertNotIn("approve-all`, with explicit", text)
+        self.assertNotIn("default to persisted `agy_approval", text)
+        self.assertIn("docs/configuration.md", text)
+
+    def test_documented_relative_links_resolve(self):
+        total, missing = markdown_relative_links()
+        self.assertGreater(total, 0, "no relative Markdown links found")
+        self.assertEqual(missing, [], "broken relative links: " + "; ".join(missing))
+
+
+if __name__ == "__main__":
+    unittest.main()
