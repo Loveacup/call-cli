@@ -182,7 +182,7 @@ test('execution-device auth and policy reach native shared owner without leaking
 test('auth loader matches native global/project precedence and preserves literal credentials', async () => {
   const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
   const {loadAuth} = require('./shared-prompt.cjs');
-  const root = fs.mkdtempSync(path.join(os.homedir(), '.hermes/cache/scratch/shared-auth-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-auth-'));
   try {
     const home = path.join(root, 'home'), cwd = path.join(root, 'work');
     fs.mkdirSync(path.join(home, '.acpx'), {recursive: true}); fs.mkdirSync(cwd);
@@ -482,7 +482,7 @@ test('agentEnv sets allowed INITIAL_AGENT_MODE during runtime creation and resto
 
 test('resolveConfiguredAgentArgv merges configured executable/argv with native-skip flags without mutating config files', async () => {
   const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
-  const root = fs.mkdtempSync(path.join(os.homedir(), '.hermes/cache/scratch/shared-argv-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-argv-'));
   try {
     const home = path.join(root, 'home'), cwd = path.join(root, 'work');
     fs.mkdirSync(path.join(home, '.acpx'), {recursive: true}); fs.mkdirSync(cwd);
