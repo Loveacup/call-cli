@@ -6,7 +6,7 @@ from pathlib import Path, PureWindowsPath
 import shlex
 import sqlite3
 import sys
-from .bridge import Origin, capture_origin, capture_origin_context, project_public_task
+from .bridge import Origin, capture_origin, capture_origin_context, SETTLED_STATES, project_public_task
 from .native_continuity import NativeStore as Store
 from .transport import device_identity
 from .backends import BACKENDS, prepare_start
@@ -159,7 +159,7 @@ class Coordinator:
         if action=='status':
             res={'task':self.public(task)}
             if (task.get('intervention',{}).get('status')=='pending'
-                    and task['state'] in {'cancelled','completed','waiting_reply'}
+                    and task['state'] in SETTLED_STATES
                     and store._same_principal(Origin(**task.get('controller',task['origin'])).key(),origin)):
                 res['note']='Cancellation settled; retry intervene with the same command_id to launch the successor turn'
             return res

@@ -179,3 +179,18 @@ class PermissionStateSetTests(unittest.TestCase):
             expected = 1 if name == 'bridge.py' else 0
             self.assertEqual(len(literal.findall(_read(name))), expected,
                              f'{name} redeclares the unreached permission states')
+
+
+class SettledStateSetTests(unittest.TestCase):
+    """Settled (continuable, non-unknown) states are declared once in bridge.py."""
+
+    def test_settled_states_have_one_declaration(self):
+        from bridge import SETTLED_STATES
+        self.assertEqual(SETTLED_STATES, frozenset({'completed', 'waiting_reply', 'cancelled'}))
+        pattern = re.compile(r"\{'cancelled',\s*'completed',\s*'waiting_reply'\}"
+                             r"|\{'completed',\s*'waiting_reply',\s*'cancelled'\}")
+        for name in ('collab.py', 'omp_bridge.py', 'native_continuity.py', 'runner.py',
+                     '__init__.py', 'bridge.py'):
+            expected = 1 if name == 'bridge.py' else 0
+            self.assertEqual(len(pattern.findall(_read(name))), expected,
+                             f'{name} redeclares the settled state set')

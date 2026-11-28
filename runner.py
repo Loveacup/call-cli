@@ -4,9 +4,9 @@ import argparse
 import json
 import os
 try:
-    from .bridge import Store
+    from .bridge import SETTLED_STATES, Store
 except ImportError:
-    from bridge import Store
+    from bridge import SETTLED_STATES, Store
 try:
     from .backends import backend_for
 except ImportError:
@@ -96,7 +96,7 @@ def run_task(db_path, task_id, *, turn=None, launch_id=None, epoch=None):
             settled=store.native_cancel_notice(task_id,turn,launch_id,epoch)
         if settled:
             publish(**settled)
-        return 0 if result.state in {'completed', 'waiting_reply', 'cancelled'} else 1
+        return 0 if result.state in SETTLED_STATES else 1
     except Exception:
         # Neither exception names nor messages are a safe public diagnostic.
         text = ('Execution diagnostic: stage=runner reason=backend_failed; outcome unknown. '

@@ -362,6 +362,10 @@ ACTIVE_STATES = frozenset({'queued', 'running', 'cancelling'})
 # rewrite exactly these to not_sent/unknown; a delivered command is never rewritten.
 UNDELIVERED_PERMISSION_STATES = frozenset({'pending', 'decided', 'send_started'})
 
+# States in which a turn is settled without an unknown outcome: the task may be
+# continued, handed to another controller, or reported as a clean exit.
+SETTLED_STATES = frozenset({'completed', 'waiting_reply', 'cancelled'})
+
 
 class Store:
     read_only = False
@@ -1246,7 +1250,7 @@ class Store:
                         and task['intervention'].get('status') == 'pending'
                         and commands[command_id].get('status') == 'pending'
                         and task['intervention'].get('source_turn') == task['turn']
-                        and task['state'] in {'cancelled', 'completed', 'waiting_reply'}):
+                        and task['state'] in SETTLED_STATES):
                     self._resume_intervention(db, task, task['intervention'])
                     self._save(db, task)
                     return task, True
@@ -1304,7 +1308,7 @@ class Store:
             if (entry.get('status') == 'pending' and entry['source_turn'] == task['turn']
                     and not (type(task.get('turn_fenced')) is int and task['turn'] <= task['turn_fenced'])
                     and not TurnFence.has_fence_row(db, task_id, task['turn'])
-                    and task['state'] in {'cancelled', 'completed', 'waiting_reply'}):
+                    and task['state'] in SETTLED_STATES):
                 self._resume_intervention(db, task, entry)
                 self._save(db, task)
                 launch = True

@@ -12,9 +12,9 @@ from pathlib import Path
 import sqlite3
 
 try:
-    from .bridge import Origin, READ_ONLY_ACTIONS, Store, normalize_group
+    from .bridge import Origin, READ_ONLY_ACTIONS, SETTLED_STATES, Store, normalize_group
 except ImportError:
-    from bridge import Origin, READ_ONLY_ACTIONS, Store, normalize_group
+    from bridge import Origin, READ_ONLY_ACTIONS, SETTLED_STATES, Store, normalize_group
 
 # Inspected native interactive surfaces and built-in messaging routes. New or
 # plugin-defined sources need explicit compatibility review, not a truthy label.
@@ -84,7 +84,7 @@ class NativeStore(Store):
         if not self._same_principal(controller, origin):
             if self.action == 'close':
                 raise ValueError('Ended-owner close requires execution reconciliation and release fencing')
-            if task['state'] not in {'completed', 'waiting_reply', 'cancelled'}:
+            if task['state'] not in SETTLED_STATES:
                 raise ValueError('Ended-controller task is read-only until reconciled; reservation retained')
         return task
 
@@ -94,7 +94,7 @@ class NativeStore(Store):
             return
         if expected_turn is None or not command_id:
             raise ValueError('Cross-controller continuation requires expected_turn and command_id')
-        if task['state'] not in {'completed', 'waiting_reply', 'cancelled'} or task.get('release_epoch'):
+        if task['state'] not in SETTLED_STATES or task.get('release_epoch'):
             raise ValueError('Controller transfer requires a settled unfenced task')
         if task.get('answers') and self.action == 'reply':
             raise ValueError('Partial answers belong to previous controller; explicit intervention required')
