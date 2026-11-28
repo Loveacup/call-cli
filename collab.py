@@ -11,7 +11,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from bridge import Store, Origin, build_origin_context, build_runtime_links, project_public_task
+from bridge import Store, Origin, build_origin_context, build_runtime_links, project_public_task, READ_ONLY_ACTIONS
 from runner import control as runner_control
 from updates import device_lock
 from backends import BACKENDS, ModelSelectionError, prepare_start
@@ -380,7 +380,7 @@ def main(argv=None):
         with request_scope(polling=action == 'wait', timeout=opts.get('timeout')):
             if action != 'connect' and not client:
                 raise ValueError('--client is required for this action')
-            c = Collaboration(db, read_only=(action in {'list', 'status', 'events', 'recovery_status'}))
+            c = Collaboration(db, read_only=(action in READ_ONLY_ACTIONS))
             if action == 'start':
                 skills = json.loads(opts.pop('skills_json') or '[]')
                 if not isinstance(skills, list):

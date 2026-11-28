@@ -122,3 +122,15 @@ class ContractParityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadOnlyActionSourceTests(unittest.TestCase):
+    """Read-only actions are declared once in bridge.py and imported by every host."""
+
+    def test_the_set_is_declared_once_and_reused(self):
+        from bridge import READ_ONLY_ACTIONS
+        self.assertEqual(READ_ONLY_ACTIONS, frozenset({'list', 'status', 'events', 'recovery_status'}))
+        literal = "{'list', 'status', 'events', 'recovery_status'}"
+        for name in ('collab.py', 'omp_bridge.py', 'native_continuity.py', 'bridge.py'):
+            expected = 1 if name == 'bridge.py' else 0
+            self.assertEqual(_read(name).count(literal), expected, f'{name} redeclares the read-only action set')

@@ -4,7 +4,7 @@ import json
 import secrets
 import sqlite3
 import sys
-from bridge import Origin, build_origin_context, project_public_task, sanitize_label
+from bridge import Origin, READ_ONLY_ACTIONS, build_origin_context, project_public_task, sanitize_label
 from collab import Collaboration, DEFAULT_DB, request_scope
 from backends import ModelSelectionError
 
@@ -163,7 +163,7 @@ def main():
         is_observe = top_action == 'observe'
         polling = not is_bind and not is_observe and isinstance(args, dict) and args.get('action') == 'wait'
         read_only = is_observe or (
-            not is_bind and isinstance(args, dict) and args.get('action') in {'list', 'status', 'events', 'recovery_status'}
+            not is_bind and isinstance(args, dict) and args.get('action') in READ_ONLY_ACTIONS
         )
         with request_scope(polling=polling, timeout=args.get('timeout', 5) if polling else None):
             bridge = HostBridge(request.get('db') or str(DEFAULT_DB), read_only=read_only)

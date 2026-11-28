@@ -350,6 +350,11 @@ class TurnFence:
         cls.sync_triggers(db)
 
 
+# Actions that never take a write hold. Every CLI and bridge entry point resolves
+# read-only mode from this one set so a new read action cannot be missed in one host.
+READ_ONLY_ACTIONS = frozenset({'list', 'status', 'events', 'recovery_status'})
+
+
 class Store:
     read_only = False
 

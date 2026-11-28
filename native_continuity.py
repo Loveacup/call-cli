@@ -12,9 +12,9 @@ from pathlib import Path
 import sqlite3
 
 try:
-    from .bridge import Origin, Store, normalize_group
+    from .bridge import Origin, READ_ONLY_ACTIONS, Store, normalize_group
 except ImportError:
-    from bridge import Origin, Store, normalize_group
+    from bridge import Origin, READ_ONLY_ACTIONS, Store, normalize_group
 
 # Inspected native interactive surfaces and built-in messaging routes. New or
 # plugin-defined sources need explicit compatibility review, not a truthy label.
@@ -30,7 +30,7 @@ class NativeStore(Store):
         self.hermes_home = Path(hermes_home) if hermes_home is not None else None
         self.hermes_root = Path(hermes_root) if hermes_root is not None else None
         self.action = action
-        super().__init__(path, read_only=(action in {'list', 'status', 'events', 'recovery_status'}))
+        super().__init__(path, read_only=(action in READ_ONLY_ACTIONS))
 
     def _same_principal(self, owner, origin):
         if super()._allows(owner, origin):
