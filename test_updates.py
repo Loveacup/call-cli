@@ -59,7 +59,7 @@ class UpdateTests(unittest.TestCase):
     def test_shared_execution_lock_blocks_upgrade_across_stores(self):
         from updates import device_lock
         import tempfile,pathlib
-        with tempfile.TemporaryDirectory(dir=pathlib.Path.home()/'.hermes/cache/scratch') as d:
+        with tempfile.TemporaryDirectory() as d:
             root=pathlib.Path(d)
             a={'device':'alias-a','device_key':'same-install'}
             b={'device':'alias-b','device_key':'same-install'}

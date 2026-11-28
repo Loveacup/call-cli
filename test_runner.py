@@ -31,7 +31,7 @@ class RunnerBehaviorTests(unittest.TestCase):
     def setUp(self):
         import os, tempfile, pathlib, sys
         from unittest.mock import patch
-        self.tmp=tempfile.TemporaryDirectory(dir=pathlib.Path.home()/'.hermes/cache/scratch')
+        self.tmp=tempfile.TemporaryDirectory()
         self.root=pathlib.Path(self.tmp.name)
         fake=self.root/'acpx'
         fake.write_text('#!'+sys.executable+'\n'+r'''
