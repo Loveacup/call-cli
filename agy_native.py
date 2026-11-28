@@ -1316,19 +1316,6 @@ def _attribute_attempt_updates(attempt_updates, *, resumed=False, baseline=None,
     )
 
 
-def _split_attempt_for_turn(attempt_updates, *, resumed=False, baseline=None, prompt_text=None,
-                            known_current_ids=(), known_predecessor_ids=(), dialogue_texts=None,
-                            boundary_confirmed=None):
-    """Separate Attempt #1 session/load entries into (inflight_live, turn_replay) via unified attribution."""
-    attr = _attribute_attempt_updates(
-        attempt_updates,
-        resumed=resumed, baseline=baseline, prompt_text=prompt_text,
-        known_current_ids=known_current_ids, known_predecessor_ids=known_predecessor_ids,
-        dialogue_texts=dialogue_texts, boundary_confirmed=boundary_confirmed,
-    )
-    return attr['inflight_current'], attr['turn_replay']
-
-
 def _collect_reconcile_tools(drained, retry_state=None, *, resumed=False, baseline=None, prompt_text=None,
                              known_current_ids=(), known_predecessor_ids=(), dialogue_texts=None,
                              boundary_confirmed=None):
