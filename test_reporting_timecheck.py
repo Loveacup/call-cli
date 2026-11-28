@@ -556,5 +556,120 @@ class TerminalDeliveryInvariantTests(unittest.TestCase):
         self.assertIn('tool_churn_only', skill_md)
 
 
+class CrossLanguageEventDeliveryContractTests(unittest.TestCase):
+    def test_event_delivery_contract_fixture_via_runner_run_task(self):
+        contract_path = Path(__file__).parent / 'fixtures' / 'event_delivery_contract.json'
+        contract = json.loads(contract_path.read_text(encoding='utf-8'))
+        self.assertEqual(contract['contract'], 'callcli-event-delivery-behavior-v1')
+        self.assertEqual(
+            set(contract['shared_routine_diagnostic_reasons']),
+            set(events.ROUTINE_DIAGNOSTIC_REASONS),
+        )
+        self.assertEqual(
+            len(contract['shared_routine_diagnostic_reasons']),
+            len(events.ROUTINE_DIAGNOSTIC_REASONS),
+        )
+
+        cases = contract['cases']
+        self.assertEqual(len(cases), 11)
+        classifications = {c['classification'] for c in cases}
+        self.assertEqual(classifications, {'shared_rule', 'host_specific_counterexample'})
+
+        for case in cases:
+            with self.subTest(case=case['name']):
+                runner_turn = case['runner_turn']
+                if runner_turn is None:
+                    self.assertEqual(case['classification'], 'host_specific_counterexample')
+                    continue
+
+                if case['classification'] == 'shared_rule':
+                    omp_delivered = [
+                        ev for poll in case['omp_polls'] for ev in poll['expected_delivered']
+                    ]
+                    self.assertEqual(len(runner_turn['expected_stdout_frames']), len(omp_delivered))
+                    for frame_exp, omp_exp in zip(runner_turn['expected_stdout_frames'], omp_delivered):
+                        self.assertEqual(frame_exp['event'], omp_exp['kind'])
+                        if 'text' in frame_exp and 'text' in omp_exp:
+                            self.assertEqual(frame_exp['text'], omp_exp['text'])
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    store = Store(Path(tmp) / 'tasks.db')
+                    origin = Origin('test', 's1', 'k1')
+                    task = store.create(origin, 'local', case['agent'], tmp, f"contract:{case['name']}", False)
+                    task = store.claim_launch(task['id'], 1, 1)
+                    if runner_turn.get('pending_intervention'):
+                        store.update(task['id'], state='running')
+                        store.intervene(task['id'], origin, 'next phase', 'cmd-next')
+                        store.update(task['id'], state='queued')
+                        task = store.get(task['id'])
+
+                    settlement = runner_turn['settlement']
+                    emitted_spec = runner_turn['emitted']
+
+                    def fake_run(_store, _task, emit_fn):
+                        for item in emitted_spec:
+                            emit_fn(item['kind'], item.get('text', ''), **item.get('extra', {}))
+                        return SimpleNamespace(
+                            state=settlement['state'],
+                            exit_code=settlement.get('exit_code'),
+                            stop_reason=settlement.get('stop_reason'),
+                            note=settlement.get('note'),
+                        )
+
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out), patch(
+                        'runner.backend_for', return_value=SimpleNamespace(run=fake_run)
+                    ):
+                        rc = run_task(store.path, task['id'], turn=1, launch_id=task['launch_id'], epoch=1)
+
+                    self.assertEqual(rc, runner_turn['expected_exit_code'])
+
+                    persisted = store.events(task['id'], origin)
+                    self.assertEqual(
+                        [e['kind'] for e in persisted],
+                        runner_turn['expected_persisted_kinds'],
+                    )
+                    emitted_persisted = persisted[1:-1]
+                    self.assertEqual(len(emitted_persisted), len(emitted_spec))
+                    for persisted_row, spec in zip(emitted_persisted, emitted_spec):
+                        self.assertEqual(persisted_row['kind'], spec['kind'])
+                        self.assertEqual(persisted_row['text'], spec.get('text', ''))
+                        for k, v in spec.get('extra', {}).items():
+                            self.assertEqual(persisted_row.get(k), v)
+
+                    frames = [json.loads(line) for line in out.getvalue().splitlines()]
+                    expected_frames = runner_turn['expected_stdout_frames']
+                    self.assertEqual(len(frames), len(expected_frames))
+                    for frame, exp in zip(frames, expected_frames):
+                        self.assertEqual(frame['task_id'], task['id'])
+                        self.assertEqual(frame['event'], exp['event'])
+                        if 'text' in exp:
+                            self.assertEqual(frame['text'], exp['text'])
+                        if 'text_contains' in exp:
+                            self.assertIn(exp['text_contains'], frame['text'])
+                        if 'turn' in exp:
+                            self.assertEqual(frame['turn'], exp['turn'])
+                        for key in (
+                            'attention_required',
+                            'reason_code',
+                            'diagnostic_code',
+                            'quiet_notice',
+                            'notice_kind',
+                            'elapsed',
+                            'permission_id',
+                            'script_sha256',
+                        ):
+                            if key in exp:
+                                self.assertEqual(frame.get(key), exp[key])
+                        if exp.get('question_ids_nonempty'):
+                            self.assertTrue(frame.get('question_ids'))
+                        if 'answer_tail_contains' in exp:
+                            self.assertIn(exp['answer_tail_contains'], frame.get('answer_tail', ''))
+                        if 'next_action_contains' in exp:
+                            self.assertIn(exp['next_action_contains'], frame.get('next_action', ''))
+                    self.assertEqual(frames[-1]['seq'], persisted[-1]['seq'])
+                    self.assertEqual(frames[-1]['event_id'], '1:settled')
+
+
 if __name__ == '__main__':
     unittest.main()
