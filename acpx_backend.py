@@ -200,9 +200,9 @@ class AcpxBackend:
 
     def run(self, store, task, emit):
         try:
-            from .backends import TurnResult
+            from .backend_contract import TurnResult
         except ImportError:
-            from backends import TurnResult
+            from backend_contract import TurnResult
         task_id, turn = task["id"], task["turn"]
         proc = None
         execution_lock = None

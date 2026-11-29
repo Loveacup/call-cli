@@ -732,7 +732,8 @@ raise SystemExit(int(os.environ.get('ACPX_FAKE_EXIT','0')))
     def test_intervention_advance_keeps_settlement_event_and_cursor(self):
         import contextlib, io, json
         from unittest.mock import patch
-        from backends import TurnResult, backend_for
+        from backend_contract import TurnResult
+        from backends import backend_for
         from bridge import Store
         from runner import run_task
         task = self.task('old task')
@@ -779,7 +780,8 @@ raise SystemExit(int(os.environ.get('ACPX_FAKE_EXIT','0')))
     def test_command_claim_and_uncertain_target_do_not_replay(self):
         import contextlib, io
         from unittest.mock import patch
-        from backends import TurnResult, backend_for
+        from backend_contract import TurnResult
+        from backends import backend_for
         from runner import run_task
         for outcome in ('unknown', 'cancelled', 'exception'):
             with self.subTest(outcome=outcome):
@@ -808,7 +810,8 @@ raise SystemExit(int(os.environ.get('ACPX_FAKE_EXIT','0')))
     def test_new_command_during_target_does_not_steal_previous_settlement(self):
         import contextlib, io
         from unittest.mock import patch
-        from backends import TurnResult, backend_for
+        from backend_contract import TurnResult
+        from backends import backend_for
         from runner import run_task
         task = self.task('initial')
         self.store.intervene(task['id'], self.origin, 'first', 'one')
@@ -863,7 +866,8 @@ raise SystemExit(int(os.environ.get('ACPX_FAKE_EXIT','0')))
     def test_rejected_runner_settlement_never_broadcasts_a_terminal_event(self):
         import contextlib, io
         from unittest.mock import patch
-        from backends import TurnResult, backend_for
+        from backend_contract import TurnResult
+        from backends import backend_for
         from runner import run_task
         for raises in (False, True):
             with self.subTest(raises=raises):

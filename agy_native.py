@@ -2331,9 +2331,9 @@ def _slice_after_prompt_boundary(history, prompt_text, *, dialogue_texts=None, p
 
 def run_native(store, task, emit, policy):
     try:
-        from .backends import TurnResult
+        from .backend_contract import TurnResult
     except ImportError:
-        from backends import TurnResult
+        from backend_contract import TurnResult
     try:
         from .updates import ensure_current
     except ImportError:

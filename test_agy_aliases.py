@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from agy_native import NativeOwner, ProtocolError
-from backends import _AGY_ALIASES, ModelSelectionError, prepare_start
+from backend_contract import ModelSelectionError
+from backends import _AGY_ALIASES, prepare_start
 import collab
 from collab import Collaboration
 from omp_bridge import HostBridge

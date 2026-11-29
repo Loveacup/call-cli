@@ -99,9 +99,9 @@ class OarBackend:
 
     def run(self, store, task, emit):
         try:
-            from .backends import TurnResult
+            from .backend_contract import TurnResult
         except ImportError:
-            from backends import TurnResult
+            from backend_contract import TurnResult
 
         task_id = task['id']
         turn = task['turn']

@@ -93,7 +93,8 @@ class OarCoexistTests(unittest.TestCase):
             self.assertIn('close', c.status(client, legacy['id'])['recovery']['next_action'])
 
     def test_oar_selection_constraints_and_cli_flag(self):
-        from backends import ModelSelectionError, prepare_start
+        from backend_contract import ModelSelectionError
+        from backends import prepare_start
         from collab import Collaboration, main
 
         fields = prepare_start('agy', 'oc', 'low', backend='oar')

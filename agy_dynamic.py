@@ -16,7 +16,7 @@ try:
     from .events import EventDecoder, ReviewTracker, SUBSTANTIVE_EVENT_KINDS, TOOL_STATUSES, safe_tool_id
     from .transport import protocol_prompt
     from .skills import guidance
-    from .backends import TurnResult
+    from .backend_contract import TurnResult
     from .acpx_backend import QUIET_NOTICE_SECONDS
     from .agy_lines import (
         AGY_FATAL_LINE, AGY_INVALID_OUTPUT_LINE, fatal_error,
@@ -36,7 +36,7 @@ except ImportError:
     from events import EventDecoder, ReviewTracker, SUBSTANTIVE_EVENT_KINDS, TOOL_STATUSES, safe_tool_id
     from transport import protocol_prompt
     from skills import guidance
-    from backends import TurnResult
+    from backend_contract import TurnResult
     from acpx_backend import QUIET_NOTICE_SECONDS
     from agy_lines import (
         AGY_FATAL_LINE, AGY_INVALID_OUTPUT_LINE, fatal_error,

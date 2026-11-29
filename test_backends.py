@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 class BackendContractTests(unittest.TestCase):
     def test_non_acp_backend_questions_intervention_isolation_and_close(self):
-        from backends import BACKENDS, TurnResult
+        from backend_contract import TurnResult
+        from backends import BACKENDS
         from collab import Collaboration
         from runner import run_task
         active = threading.Event()

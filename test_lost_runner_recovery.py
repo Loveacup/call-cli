@@ -282,7 +282,7 @@ class LostRunnerLivenessTests(unittest.TestCase):
 
         class FakeBackend:
             def run(self, store, current, emit):
-                from backends import TurnResult
+                from backend_contract import TurnResult
                 self.running_snapshot = store.get(current['id'])
                 return TurnResult('completed', 0, 'end_turn')
 

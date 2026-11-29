@@ -15,7 +15,8 @@ from bridge import (Store, Origin, build_origin_context, build_runtime_links, pr
                     READ_ONLY_ACTIONS, ACTIVE_STATES)
 from runner import control as runner_control
 from updates import device_lock
-from backends import BACKENDS, ModelSelectionError, prepare_start
+from backend_contract import ModelSelectionError
+from backends import BACKENDS, prepare_start
 
 DEFAULT_DB = Path.home()/'.hermes/plugin-data/call-cli/tasks.sqlite3'
 

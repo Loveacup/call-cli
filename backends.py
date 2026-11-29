@@ -5,8 +5,12 @@ events and return a settlement; ownership, turns and reservations stay shared.
 A backend need not use ACPX. Register it here and ship its module with the runner.
 """
 from __future__ import annotations
-from dataclasses import dataclass
 import re
+
+try:
+    from .backend_contract import ModelSelectionError, TurnResult
+except ImportError:
+    from backend_contract import ModelSelectionError, TurnResult
 
 # AGY execution modes; the routing branch and the redaction whitelist share this set.
 AGY_MODES = frozenset({'single', 'swarm', 'teamwork', 'dynamic'})
@@ -16,14 +20,6 @@ try:
 except ImportError:
     from acpx_backend import AcpxBackend
     from agy import AgyBackend
-
-
-@dataclass(frozen=True)
-class TurnResult:
-    state: str
-    exit_code: int | None
-    stop_reason: str | None
-    note: str | None = None
 
 
 BACKENDS = {name: AcpxBackend() for name in ('omp', 'codex', 'pi')}
@@ -70,10 +66,6 @@ def backend_for(target, backend=None):
         return BACKENDS[agent]
     except KeyError:
         raise ValueError('Unknown backend: '+str(agent)) from None
-
-
-class ModelSelectionError(ValueError):
-    """Public start rejection containing only fixed selection guidance."""
 
 
 def _prepare_oar_agy(model, effort, agy_approval, agy_swarm, agy_worker_model, agy_mode):
