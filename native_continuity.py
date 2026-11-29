@@ -13,12 +13,14 @@ from pathlib import Path
 import sqlite3
 
 try:
-    from .bridge import READ_ONLY_ACTIONS, SETTLED_STATES, Store, normalize_group
+    from .bridge import READ_ONLY_ACTIONS, Store, normalize_group
     from .origin import Origin
+    from .task_states import SETTLED_STATES
     from .hermes_metadata import open_readonly
 except ImportError:
-    from bridge import READ_ONLY_ACTIONS, SETTLED_STATES, Store, normalize_group
+    from bridge import READ_ONLY_ACTIONS, Store, normalize_group
     from origin import Origin
+    from task_states import SETTLED_STATES
     from hermes_metadata import open_readonly
 
 # Inspected native interactive surfaces and built-in messaging routes. New or

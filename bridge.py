@@ -22,6 +22,11 @@ except ImportError:
     from origin import Origin
 
 try:
+    from .task_states import ACTIVE_STATES, SETTLED_STATES
+except ImportError:
+    from task_states import ACTIVE_STATES, SETTLED_STATES
+
+try:
     from .release_fence import ReleaseFence
 except ImportError:
     from release_fence import ReleaseFence
@@ -195,7 +200,6 @@ READ_ONLY_ACTIONS = frozenset({'list', 'status', 'events', 'recovery_status'})
 
 # States in which a task still occupies its write hold. Waiting loops keep polling
 # and uncertain dispatch receipts are fenced; both must agree on this set.
-ACTIVE_STATES = frozenset({'queued', 'running', 'cancelling'})
 
 # Permission commands that have not reached the host yet. Cancellation and release
 # rewrite exactly these to not_sent/unknown; a delivered command is never rewritten.
@@ -203,7 +207,6 @@ UNDELIVERED_PERMISSION_STATES = frozenset({'pending', 'decided', 'send_started'}
 
 # States in which a turn is settled without an unknown outcome: the task may be
 # continued, handed to another controller, or reported as a clean exit.
-SETTLED_STATES = frozenset({'completed', 'waiting_reply', 'cancelled'})
 
 
 class Store:

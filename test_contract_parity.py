@@ -140,12 +140,13 @@ class SharedStateSetTests(unittest.TestCase):
     """The active-task state set is declared once and reused by every entry point."""
 
     def test_active_states_are_declared_once(self):
-        from bridge import ACTIVE_STATES
+        from task_states import ACTIVE_STATES
         self.assertEqual(ACTIVE_STATES, frozenset({'queued', 'running', 'cancelling'}))
+        # The vocabulary module spells the set with its own constants, so no module
+        # should carry the raw literal any more.
         literal = "{'queued', 'running', 'cancelling'}"
-        for name in ('collab.py', 'omp_bridge.py', 'native_continuity.py', 'bridge.py'):
-            expected = 1 if name == 'bridge.py' else 0
-            self.assertEqual(_read(name).count(literal), expected, f'{name} redeclares the active state set')
+        for name in ('collab.py', 'omp_bridge.py', 'native_continuity.py', 'bridge.py', 'task_states.py'):
+            self.assertEqual(_read(name).count(literal), 0, f'{name} redeclares the active state set')
 
 
 class ProtocolValueSetTests(unittest.TestCase):
@@ -185,14 +186,13 @@ class SettledStateSetTests(unittest.TestCase):
     """Settled (continuable, non-unknown) states are declared once in bridge.py."""
 
     def test_settled_states_have_one_declaration(self):
-        from bridge import SETTLED_STATES
+        from task_states import SETTLED_STATES
         self.assertEqual(SETTLED_STATES, frozenset({'completed', 'waiting_reply', 'cancelled'}))
         pattern = re.compile(r"\{'cancelled',\s*'completed',\s*'waiting_reply'\}"
                              r"|\{'completed',\s*'waiting_reply',\s*'cancelled'\}")
         for name in ('collab.py', 'omp_bridge.py', 'native_continuity.py', 'runner.py',
-                     '__init__.py', 'bridge.py'):
-            expected = 1 if name == 'bridge.py' else 0
-            self.assertEqual(len(pattern.findall(_read(name))), expected,
+                     '__init__.py', 'bridge.py', 'task_states.py'):
+            self.assertEqual(len(pattern.findall(_read(name))), 0,
                              f'{name} redeclares the settled state set')
 
 
