@@ -231,8 +231,8 @@ class AnswerLinePredicateTests(unittest.TestCase):
         self.assertFalse(is_usable_answer_line('   '))
         self.assertFalse(is_usable_answer_line('\u26a0 Agent execution terminated due to error.'))
         self.assertFalse(is_usable_answer_line('\u26a0 Model produced invalid output.'))
-        for name in ('agy.py', 'agy_native.py', 'agy_dynamic.py', 'acpx_backend.py'):
+        for name in ('agy_lines.py', 'agy.py', 'agy_native.py', 'agy_dynamic.py', 'acpx_backend.py'):
             text = _read(name)
-            expected = 1 if name == 'agy.py' else 0
+            expected = 1 if name == 'agy_lines.py' else 0
             self.assertEqual(text.count('def is_usable_answer_line('), expected, f'{name} re-declares it')
             self.assertEqual(text.count('def _is_usable_answer_line('), 0, f'{name} keeps a private clone')

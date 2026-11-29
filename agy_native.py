@@ -101,9 +101,9 @@ class NativeOwner:
         checked_updates = []
         workflow_calls = getattr(self, 'drain_workflow_calls', set()) if drain_mode else set()
         try:
-            from .agy import AGY_FATAL_LINE, fatal_error
+            from .agy_lines import AGY_FATAL_LINE, fatal_error
         except ImportError:
-            from agy import AGY_FATAL_LINE, fatal_error
+            from agy_lines import AGY_FATAL_LINE, fatal_error
         public_text = ''
         line_pending = ''
         load_boundary = getattr(self, 'resumed_prompt_boundary', None) if method == 'session/load' else None
@@ -270,9 +270,9 @@ class NativeOwner:
 
     def drain_pending(self, *, check_cancel=None):
         try:
-            from .agy import AGY_FATAL_LINE, fatal_error
+            from .agy_lines import AGY_FATAL_LINE, fatal_error
         except ImportError:
-            from agy import AGY_FATAL_LINE, fatal_error
+            from agy_lines import AGY_FATAL_LINE, fatal_error
         _, updates = self.request(None, None, timeout=0, check_cancel=check_cancel)
         line_pending = getattr(self, 'drained_line_pending', '')
         for update in updates:
@@ -1709,13 +1709,13 @@ _DEGRADABLE_HISTORY_REASONS = {
     'resumed_boundary_missing',
 }
 try:
-    from .agy import (
+    from .agy_lines import (
         AGY_FATAL_LINE as _AGY_FATAL_CONST,
         BOARD_HINT_RE as _BOARD_HINT_RE,
         is_standalone_incomplete_diagnostic as _is_standalone_incomplete_diagnostic,
     )
 except ImportError:
-    from agy import (
+    from agy_lines import (
         AGY_FATAL_LINE as _AGY_FATAL_CONST,
         BOARD_HINT_RE as _BOARD_HINT_RE,
         is_standalone_incomplete_diagnostic as _is_standalone_incomplete_diagnostic,
@@ -2339,13 +2339,15 @@ def run_native(store, task, emit, policy):
     except ImportError:
         from updates import ensure_current
     try:
-        from .agy import (AGY_FATAL_LINE, AGY_INTERRUPTED_LINE, AGY_INVALID_OUTPUT_LINE,
-                          fatal_error, is_board_navigation_only, is_standalone_incomplete_diagnostic,
-                          is_usable_answer_line, outcome_note)
+        from .agy_lines import (AGY_FATAL_LINE, AGY_INTERRUPTED_LINE, AGY_INVALID_OUTPUT_LINE,
+                                fatal_error, is_board_navigation_only,
+                                is_standalone_incomplete_diagnostic, is_usable_answer_line)
+        from .agy import outcome_note
     except ImportError:
-        from agy import (AGY_FATAL_LINE, AGY_INTERRUPTED_LINE, AGY_INVALID_OUTPUT_LINE,
-                         fatal_error, is_board_navigation_only, is_standalone_incomplete_diagnostic,
-                         is_usable_answer_line, outcome_note)
+        from agy_lines import (AGY_FATAL_LINE, AGY_INTERRUPTED_LINE, AGY_INVALID_OUTPUT_LINE,
+                               fatal_error, is_board_navigation_only,
+                               is_standalone_incomplete_diagnostic, is_usable_answer_line)
+        from agy import outcome_note
     if 'version_check' not in task:
         checked = ensure_current(store, task)
         emit('version', json.dumps(checked))
