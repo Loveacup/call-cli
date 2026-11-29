@@ -479,7 +479,9 @@ flowchart TD
 
 **落地前的验证清单**：真实 state.db 上跑严格校验（版本 32 / 列类型 / 主键）→ 通过才迁移；迁移后 `test_release_routes`、`test_lost_runner_recovery`、`test_native_history_candidate`、`test_collab` 全绿；两处 `sqlite3.connect` 直连消失，只剩叶子内一处。
 
-## 严重：`state.db` 版本断言过时（2026-11-29 实测，未改）
+## `state.db` 版本断言过时（2026-11-29 实测，已修复 `e3e1ed0`）
+
+**修复结果**：抽出 `hermes_metadata.py`（`KNOWN_METADATA_VERSIONS = {32, 33}` + `open_readonly()`），`native_continuity._metadata` 与 `release._ended_owner` 都改为调用它；`release` 首次获得结构校验（原来是只查版本号）。产品代码里不再有 `[(32,)]` 字面断言。门禁 `MetadataVersionSourceTests`（禁止字面版本、要求两模块走叶子、要求已知集合覆盖 32 与 33、要求 `state.db` 只有叶子打开）双向反证通过。`test_release_workflow` 固件同时补齐了 `sessions` 的 7 列并改为显式列名插入——它原本只有 5 列，是测试与生产结构漂移的另一处。以下为发现时的原始记录。
 
 **实测事实**：本机 `~/.hermes/state.db` 的 `SELECT version FROM schema_version` 返回 **`[(33,)]`**（4.6 GB，4769 条 sessions，其中 3679 条有 `end_reason`）。
 

@@ -211,3 +211,17 @@ SCC 现状：只剩 `['bridge', 'release']`（`release_fences` schema 所有权�
 **权限与身份认证**：不是平行实现，是分层覆盖。`native_continuity.NativeStore(Store)` 是 `bridge.Store` 的子类；`_allows` 在子类重写（基础版 `owner == origin.key()`，native 版追加 session 结束链校验），`_owned` 调 `super()._owned()` 后追加控制器转移判定，`_same_principal` 也被子类重写，因此 `_allows → _same_principal → _allows` 不会递归。30 处 `PermissionError` 全部落在所有权链上，无第二套授权系统。
 
 **日志与可观测性**：单机制。产品代码 **0 处 `logging.getLogger`**；输出面是 CLI 的 `print(json.dumps(...))` 加 41 处 `store.event` / `_save` 事件写入。`collab.py` docstring 明确只保留公开 runner 事件、不抓原始子进程日志。三处 CLI 错误信封（`collab:408`、`omp_bridge:185`、`git_worktree:1257`）行为不同但有意：前两者是跨宿主接口，非选择类错误统一替换为固定文案防泄漏；`git_worktree` 是本地开发工具，直接露出 `str(exc)`。**不合并**。
+
+修复：网关元数据版本断言过时（`e3e1ed0`）：
+
+**这是本轮唯一一个真实缺陷，不是重构。** 起因是想合并两处重复的 `state.db` 只读读取，按"先验证再动手"去真实库上跑严格校验——直接失败：生产库 `schema_version` 是 **33**，两处代码都硬断言 `== [(32,)]`。
+
+后果（按调用链）：`release_only` 抛 `Unsupported owner metadata schema` 整条不可用；`native_continuity._allows` 把版本不匹配静默转成 `return False`，跨 session 授权恒为拒绝，原生续接能力失效。6 个测试固件都造 32，所以套件一直是绿的。
+
+修复：新增 `hermes_metadata.py` 叶子，`KNOWN_METADATA_VERSIONS = {32, 33}` + `open_readonly()`（symlink 检查、版本集合、`sessions` 表与 7 列类型、主键只有 `id`）。两个模块改调叶子；`release` 由"只查版本号"升级为结构校验，比原来更严。
+
+放行依据（真实库实测）：`end_reason` 有 `agent_close` 2131 / `cli_close` 399，`source` 有 `subagent` 1989，`ended_at` 3679 行全 >0，`model_config` 4271 条全部合法 object、0 条 invalid——结构与语义都与代码期望一致。
+
+附带修正：`test_release_workflow` 固件的 `sessions` 只有 5 列（缺 `parent_session_id`、`model_config`），且 `INSERT` 未写列名；已补齐 7 列并显式列名。这是与版本号同源的第二个"测试环境漂移"。
+
+门禁 `MetadataVersionSourceTests` 双向反证：往 `release.py` 加回字面版本 → 失败；从已知集合移除 33 → 失败。
