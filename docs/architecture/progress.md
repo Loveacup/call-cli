@@ -205,3 +205,9 @@ SCC 现状：只剩 `['bridge', 'release']`（`release_fences` schema 所有权�
 - **重试**：仅 `run_native` 一处重试循环，无第二套重试实现。
 
 **已知摩擦点（有意保留，不改）**：`collab.py:408` 的 CLI 顶层错误边界会把 `ModelSelectionError` 以外的消息统一替换成 `Action failed; inspect owned task status before retrying`，只保留 `error` 类型名。这是防泄漏设计，代价是参数校验失败（如 `start --group/--timeout` 组合被拒）时看不到具体原因。要诊断只能在 Python 侧直接调用复现，不能靠 CLI 输出。
+
+权限与可观测性审计（只读，2026-11-29）：
+
+**权限与身份认证**：不是平行实现，是分层覆盖。`native_continuity.NativeStore(Store)` 是 `bridge.Store` 的子类；`_allows` 在子类重写（基础版 `owner == origin.key()`，native 版追加 session 结束链校验），`_owned` 调 `super()._owned()` 后追加控制器转移判定，`_same_principal` 也被子类重写，因此 `_allows → _same_principal → _allows` 不会递归。30 处 `PermissionError` 全部落在所有权链上，无第二套授权系统。
+
+**日志与可观测性**：单机制。产品代码 **0 处 `logging.getLogger`**；输出面是 CLI 的 `print(json.dumps(...))` 加 41 处 `store.event` / `_save` 事件写入。`collab.py` docstring 明确只保留公开 runner 事件、不抓原始子进程日志。三处 CLI 错误信封（`collab:408`、`omp_bridge:185`、`git_worktree:1257`）行为不同但有意：前两者是跨宿主接口，非选择类错误统一替换为固定文案防泄漏；`git_worktree` 是本地开发工具，直接露出 `str(exc)`。**不合并**。
