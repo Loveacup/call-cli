@@ -6,7 +6,8 @@ from pathlib import Path, PureWindowsPath
 import shlex
 import sqlite3
 import sys
-from .bridge import Origin, capture_origin, capture_origin_context, SETTLED_STATES, project_public_task
+from .origin import Origin
+from .bridge import capture_origin, capture_origin_context, SETTLED_STATES, project_public_task
 from .native_continuity import NativeStore as Store
 from .transport import device_identity
 from .backends import BACKENDS, prepare_start

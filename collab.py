@@ -11,7 +11,8 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from bridge import (Store, Origin, build_origin_context, build_runtime_links, project_public_task,
+from origin import Origin
+from bridge import (Store, build_origin_context, build_runtime_links, project_public_task,
                     READ_ONLY_ACTIONS, ACTIVE_STATES)
 from runner import control as runner_control
 from updates import device_lock

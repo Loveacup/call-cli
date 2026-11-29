@@ -4,7 +4,8 @@ import json
 import secrets
 import sqlite3
 import sys
-from bridge import Origin, READ_ONLY_ACTIONS, build_origin_context, project_public_task, sanitize_label
+from origin import Origin
+from bridge import READ_ONLY_ACTIONS, build_origin_context, project_public_task, sanitize_label
 from collab import Collaboration, DEFAULT_DB, request_scope
 from backend_contract import ModelSelectionError
 
