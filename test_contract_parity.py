@@ -220,3 +220,19 @@ class FinalizingOperationSetTests(unittest.TestCase):
             expected = 1 if name == 'recovery.py' else 0
             self.assertEqual(len(pattern.findall(_read(name))), expected,
                              f'{name} redeclares the finalizing operations')
+
+
+class AnswerLinePredicateTests(unittest.TestCase):
+    """The usable-answer-line predicate is defined once, in agy.py."""
+
+    def test_predicate_is_defined_once(self):
+        from agy import is_usable_answer_line
+        self.assertTrue(is_usable_answer_line('plain answer'))
+        self.assertFalse(is_usable_answer_line('   '))
+        self.assertFalse(is_usable_answer_line('\u26a0 Agent execution terminated due to error.'))
+        self.assertFalse(is_usable_answer_line('\u26a0 Model produced invalid output.'))
+        for name in ('agy.py', 'agy_native.py', 'agy_dynamic.py', 'acpx_backend.py'):
+            text = _read(name)
+            expected = 1 if name == 'agy.py' else 0
+            self.assertEqual(text.count('def is_usable_answer_line('), expected, f'{name} re-declares it')
+            self.assertEqual(text.count('def _is_usable_answer_line('), 0, f'{name} keeps a private clone')

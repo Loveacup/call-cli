@@ -2340,10 +2340,12 @@ def run_native(store, task, emit, policy):
         from updates import ensure_current
     try:
         from .agy import (AGY_FATAL_LINE, AGY_INTERRUPTED_LINE, AGY_INVALID_OUTPUT_LINE,
-                          fatal_error, is_board_navigation_only, is_standalone_incomplete_diagnostic, outcome_note)
+                          fatal_error, is_board_navigation_only, is_standalone_incomplete_diagnostic,
+                          is_usable_answer_line, outcome_note)
     except ImportError:
         from agy import (AGY_FATAL_LINE, AGY_INTERRUPTED_LINE, AGY_INVALID_OUTPUT_LINE,
-                         fatal_error, is_board_navigation_only, is_standalone_incomplete_diagnostic, outcome_note)
+                         fatal_error, is_board_navigation_only, is_standalone_incomplete_diagnostic,
+                         is_usable_answer_line, outcome_note)
     if 'version_check' not in task:
         checked = ensure_current(store, task)
         emit('version', json.dumps(checked))
@@ -2548,13 +2550,6 @@ def run_native(store, task, emit, policy):
             emitted_tool_summary_by_id = {}
             emitted_questions_turn = set()
             interruption_notified_seqs = set()
-            def _is_usable_answer_line(line_text):
-                stripped = (line_text or '').strip()
-                return (bool(stripped)
-                        and not is_board_navigation_only(stripped)
-                        and is_standalone_incomplete_diagnostic(stripped) is None
-                        and stripped != AGY_FATAL_LINE
-                        and stripped != AGY_INVALID_OUTPUT_LINE)
             def emit(kind, text, **extra):
                 interaction = extra.pop('interaction_seq', current_interaction)
                 dedupe_only = extra.pop('_degraded_dedupe', False)
@@ -2651,7 +2646,7 @@ def run_native(store, task, emit, policy):
                     live_wire_answers_by_seq[seq] = []
             def _note_usable_answer(seq, line_text):
                 nonlocal unrecovered_live_tool_failure
-                if not _is_usable_answer_line(line_text):
+                if not is_usable_answer_line(line_text):
                     return
                 cnt = usable_answer_count_by_seq.get(seq, 0) + 1
                 usable_answer_count_by_seq[seq] = cnt
@@ -3138,7 +3133,7 @@ def run_native(store, task, emit, policy):
                         sec_usable_idx = 0
                         def _note_deg_answer(a_seq, a_text, after_failed):
                             nonlocal sec_usable_idx, unrecovered_live_tool_failure
-                            if not _is_usable_answer_line(a_text):
+                            if not is_usable_answer_line(a_text):
                                 return
                             sec_usable_idx += 1
                             if not after_failed:
@@ -3459,7 +3454,7 @@ def run_native(store, task, emit, policy):
                             and not result_decoder.tool_failed
                             and not unrecovered_live_tool_failure):
                         live_lines = live_wire_answers_by_seq.get(current_interaction, [])
-                        usable_live = [ln for ln in live_lines if _is_usable_answer_line(ln)]
+                        usable_live = [ln for ln in live_lines if is_usable_answer_line(ln)]
                         hist_lines = [ln.strip() for ln in result_decoder.final_answer.splitlines() if ln.strip()]
                         if usable_live and (
                             not hist_lines

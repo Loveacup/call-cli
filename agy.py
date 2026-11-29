@@ -62,6 +62,16 @@ def is_board_navigation_only(text):
     return bool(lines) and all(BOARD_HINT_RE.fullmatch(line) for line in lines)
 
 
+def is_usable_answer_line(line_text):
+    """True when a line carries answer content rather than board chrome or a diagnostic."""
+    stripped = (line_text or '').strip()
+    return (bool(stripped)
+            and not is_board_navigation_only(stripped)
+            and is_standalone_incomplete_diagnostic(stripped) is None
+            and stripped != AGY_FATAL_LINE
+            and stripped != AGY_INVALID_OUTPUT_LINE)
+
+
 def is_standalone_incomplete_diagnostic(text):
     lines = [line.strip() for line in (text or '').splitlines() if line.strip()]
     non_nav = [line for line in lines if not BOARD_HINT_RE.fullmatch(line)]

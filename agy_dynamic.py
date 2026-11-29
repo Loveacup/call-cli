@@ -20,7 +20,8 @@ try:
     from .acpx_backend import QUIET_NOTICE_SECONDS
     from .agy import (
         AGY_FATAL_LINE, AGY_INVALID_OUTPUT_LINE, fatal_error,
-        is_board_navigation_only, is_standalone_incomplete_diagnostic, outcome_note,
+        is_board_navigation_only, is_standalone_incomplete_diagnostic,
+        is_usable_answer_line, outcome_note,
     )
 except ImportError:
     from agy_native import (
@@ -38,7 +39,8 @@ except ImportError:
     from acpx_backend import QUIET_NOTICE_SECONDS
     from agy import (
         AGY_FATAL_LINE, AGY_INVALID_OUTPUT_LINE, fatal_error,
-        is_board_navigation_only, is_standalone_incomplete_diagnostic, outcome_note,
+        is_board_navigation_only, is_standalone_incomplete_diagnostic,
+        is_usable_answer_line, outcome_note,
     )
 
 
@@ -76,14 +78,6 @@ def run_dynamic(store, task, owner, emit, policy, binding, token, baseline, unlo
     approved_tools = {}
     native_skip = bool(task.get('execution_policy') == 'native-skip'
                        or task.get('agy_approval') == 'skip-permissions')
-
-    def _is_usable_answer_line(line_text):
-        stripped = (line_text or '').strip()
-        return (bool(stripped)
-                and not is_board_navigation_only(stripped)
-                and is_standalone_incomplete_diagnostic(stripped) is None
-                and stripped != AGY_FATAL_LINE
-                and stripped != AGY_INVALID_OUTPUT_LINE)
 
     def review():
         now = time.monotonic()
@@ -195,7 +189,7 @@ def run_dynamic(store, task, owner, emit, policy, binding, token, baseline, unlo
 
     def _note_usable_answer(seq, line_text):
         nonlocal unrecovered_parent_tool_failure
-        if not _is_usable_answer_line(line_text):
+        if not is_usable_answer_line(line_text):
             return
         cnt = usable_answer_count_by_seq.get(seq, 0) + 1
         usable_answer_count_by_seq[seq] = cnt
@@ -535,7 +529,7 @@ def run_dynamic(store, task, owner, emit, policy, binding, token, baseline, unlo
             sec_usable_idx = 0
             def _note_dyn_deg(a_text, after_failed):
                 nonlocal sec_usable_idx, unrecovered_parent_tool_failure
-                if not _is_usable_answer_line(a_text):
+                if not is_usable_answer_line(a_text):
                     return
                 sec_usable_idx += 1
                 if not after_failed:
@@ -625,7 +619,7 @@ def run_dynamic(store, task, owner, emit, policy, binding, token, baseline, unlo
                 _emit_tracked(kind,text,interaction_seq=interaction)
             if getattr(owner, 'history_degraded', False) and not unrecovered_parent_tool_failure:
                 live_lines = live_wire_answers_by_seq.get(interaction, [])
-                usable_live = [ln for ln in live_lines if _is_usable_answer_line(ln)]
+                usable_live = [ln for ln in live_lines if is_usable_answer_line(ln)]
                 hist_lines = [ln.strip() for ln in decoder.final_answer.splitlines() if ln.strip()]
                 if usable_live and (
                     not hist_lines
