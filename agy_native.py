@@ -2342,12 +2342,12 @@ def run_native(store, task, emit, policy):
         from .agy_lines import (AGY_FATAL_LINE, AGY_INTERRUPTED_LINE, AGY_INVALID_OUTPUT_LINE,
                                 fatal_error, is_board_navigation_only,
                                 is_standalone_incomplete_diagnostic, is_usable_answer_line)
-        from .agy import outcome_note
+        from .agy_policy import outcome_note
     except ImportError:
         from agy_lines import (AGY_FATAL_LINE, AGY_INTERRUPTED_LINE, AGY_INVALID_OUTPUT_LINE,
                                fatal_error, is_board_navigation_only,
                                is_standalone_incomplete_diagnostic, is_usable_answer_line)
-        from agy import outcome_note
+        from agy_policy import outcome_note
     if 'version_check' not in task:
         checked = ensure_current(store, task)
         emit('version', json.dumps(checked))

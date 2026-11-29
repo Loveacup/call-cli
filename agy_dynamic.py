@@ -23,7 +23,7 @@ try:
         is_board_navigation_only, is_standalone_incomplete_diagnostic,
         is_usable_answer_line,
     )
-    from .agy import outcome_note
+    from .agy_policy import outcome_note
 except ImportError:
     from agy_native import (
         ProtocolError, snapshot, snapshot_tolerant, additions, first_replay, pending_question,
@@ -43,7 +43,7 @@ except ImportError:
         is_board_navigation_only, is_standalone_incomplete_diagnostic,
         is_usable_answer_line,
     )
-    from agy import outcome_note
+    from agy_policy import outcome_note
 
 
 def _dynamic_sections(turn_replay, dialogue_boundaries):

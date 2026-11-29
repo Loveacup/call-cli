@@ -16,12 +16,12 @@ import threading
 import time
 
 try:
-    from .agy import outcome_note, prompt_guidance
+    from .agy_policy import outcome_note, prompt_guidance
     from .events import EventDecoder
     from .skills import guidance, stage
     from .transport import protocol_prompt
 except ImportError:
-    from agy import outcome_note, prompt_guidance
+    from agy_policy import outcome_note, prompt_guidance
     from events import EventDecoder
     from skills import guidance, stage
     from transport import protocol_prompt
