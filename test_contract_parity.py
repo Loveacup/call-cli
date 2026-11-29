@@ -297,3 +297,34 @@ class AgyReplaySeamTests(unittest.TestCase):
             self.assertEqual(len(pattern.findall(replay)), 1, f'{name} must be declared once in agy_replay.py')
             self.assertEqual(len(pattern.findall(native)), 0, f'{name} still declared in agy_native.py')
             self.assertEqual(len(pattern.findall(dynamic)), 0, f'{name} declared in agy_dynamic.py')
+
+
+class MetadataVersionSourceTests(unittest.TestCase):
+    """One module decides which gateway metadata versions call-cli accepts.
+
+    The version the gateway runs has moved past the value the assertions were
+    written against, and both readers had their own copy of the check plus their
+    own schema assumptions — which is how `release_only` and cross-session
+    continuation silently stopped working while the suite stayed green.
+    """
+
+    def test_no_product_module_hardcodes_a_metadata_version(self):
+        for name in ('native_continuity.py', 'release.py'):
+            text = _read(name)
+            self.assertNotIn('[(32,)]', text, f'{name} must not assert a literal metadata version')
+            self.assertIn('open_readonly', text, f'{name} must read metadata through hermes_metadata')
+
+    def test_the_leaf_covers_every_version_in_use(self):
+        import hermes_metadata
+
+        self.assertIn(32, hermes_metadata.KNOWN_METADATA_VERSIONS)
+        self.assertIn(33, hermes_metadata.KNOWN_METADATA_VERSIONS)
+
+    def test_only_the_leaf_opens_state_db(self):
+        allowed = {'hermes_metadata.py'}
+        for path in ROOT.glob('*.py'):
+            if path.name.startswith('test_') or path.name in allowed:
+                continue
+            text = path.read_text()
+            if 'state.db' in text:
+                self.assertIn('open_readonly', text, f'{path.name} reads state.db outside the leaf')

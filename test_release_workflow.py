@@ -33,8 +33,8 @@ def fixture(home, backend=None):
     home.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(home / 'state.db')) as db, db:
         db.executescript('CREATE TABLE schema_version(version INTEGER); INSERT INTO schema_version VALUES(32);'
-                         'CREATE TABLE sessions(id TEXT PRIMARY KEY,end_reason TEXT,ended_at REAL,source TEXT,profile_name TEXT);')
-        db.execute('INSERT INTO sessions VALUES(?,?,?,?,?)', ('fixture-ended-owner', 'agent_close', 1234., 'subagent', 'default'))
+                         'CREATE TABLE sessions(id TEXT PRIMARY KEY,parent_session_id TEXT,end_reason TEXT,ended_at REAL,model_config TEXT,source TEXT,profile_name TEXT);')
+        db.execute('INSERT INTO sessions(id,end_reason,ended_at,source,profile_name) VALUES(?,?,?,?,?)', ('fixture-ended-owner', 'agent_close', 1234., 'subagent', 'default'))
     store = Store(home / 'plugin-data' / 'call-cli' / 'tasks.sqlite3')
     owner = Origin('default', 'fixture-ended-owner', 'fixture-ended-owner')
     task = store.create(owner, 'local', 'omp', str(home), 'SYNTHETIC ONLY', True)

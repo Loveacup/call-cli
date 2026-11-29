@@ -1,9 +1,10 @@
 """Native-only continuation via bounded, read-only Hermes session metadata.
 
-Schema 32 is the inspected contract. Parent end_reason, not child end_reason,
+The inspected contract is the `sessions` structure in `hermes_metadata`; the version
+comes from that module's verified set. Parent end_reason, not child end_reason,
 records compression publication. No SessionDB import (it probes broader state).
 """
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 import dataclasses
 import json
 import math
@@ -13,8 +14,10 @@ import sqlite3
 
 try:
     from .bridge import Origin, READ_ONLY_ACTIONS, SETTLED_STATES, Store, normalize_group
+    from .hermes_metadata import open_readonly
 except ImportError:
     from bridge import Origin, READ_ONLY_ACTIONS, SETTLED_STATES, Store, normalize_group
+    from hermes_metadata import open_readonly
 
 # Inspected native interactive surfaces and built-in messaging routes. New or
 # plugin-defined sources need explicit compatibility review, not a truthy label.
@@ -135,22 +138,7 @@ class NativeStore(Store):
             if home.parent == root/'profiles' and re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', home.name) else None)
         if store_profile is None or store_profile != profile:
             raise ValueError('Metadata profile mismatch')
-        path = home/'state.db'
-        if path.is_symlink() or path.resolve().parent != home:
-            raise ValueError('Metadata database must be local to trusted home')
-        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=.1, isolation_level=None)) as db:
-            db.execute('PRAGMA query_only=ON')
-            db.execute('BEGIN')
-            if db.execute('SELECT version FROM schema_version').fetchall() != [(32,)]:
-                raise ValueError('Unsupported metadata schema')
-            if db.execute("SELECT type FROM sqlite_master WHERE name='sessions'").fetchall() != [('table',)]:
-                raise ValueError('Invalid sessions table')
-            columns = {row[1]: row for row in db.execute('PRAGMA table_info(sessions)')}
-            expected = {'id': 'TEXT', 'parent_session_id': 'TEXT', 'end_reason': 'TEXT',
-                'ended_at': 'REAL', 'model_config': 'TEXT', 'source': 'TEXT', 'profile_name': 'TEXT'}
-            if (any(name not in columns or columns[name][2] != kind for name, kind in expected.items())
-                    or [name for name, row in columns.items() if row[5]] != ['id']):
-                raise ValueError('Unsupported sessions schema')
+        with open_readonly(home) as db:
             yield db
 
     def _compression_ancestor(self, ancestor, current, profile):

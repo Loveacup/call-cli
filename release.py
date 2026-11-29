@@ -12,9 +12,11 @@ import time
 
 try:
     from .bridge import Store, Origin, TurnFence, UNDELIVERED_PERMISSION_STATES
+    from .hermes_metadata import open_readonly
     from .recovery import FINALIZING_OPERATIONS, _is_settled_missing_final, _runner_inactive, inspect_runner_liveness, recovery_card
 except ImportError:
     from bridge import Store, Origin, TurnFence, UNDELIVERED_PERMISSION_STATES
+    from hermes_metadata import open_readonly
     from recovery import FINALIZING_OPERATIONS, _is_settled_missing_final, _runner_inactive, inspect_runner_liveness, recovery_card
 
 
@@ -139,14 +141,7 @@ class Release:
         return policy
 
     def _ended_owner(self):
-        path = self.home / 'state.db'
-        if path.is_symlink():
-            raise ValueError('Owner metadata must be local')
-        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-            db.execute('PRAGMA query_only=ON')
-            db.execute('BEGIN')
-            if db.execute('SELECT version FROM schema_version').fetchall() != [(32,)]:
-                raise ValueError('Unsupported owner metadata schema')
+        with open_readonly(self.home) as db:
             row = db.execute('SELECT end_reason, ended_at, source, profile_name FROM sessions WHERE id=?',
                              (self.policy['owner']['session_id'],)).fetchone()
         if (not row or row[0] != 'agent_close' or not isinstance(row[1], (float, int))
