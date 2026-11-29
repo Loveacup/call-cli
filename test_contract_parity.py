@@ -236,3 +236,32 @@ class AnswerLinePredicateTests(unittest.TestCase):
             expected = 1 if name == 'agy_lines.py' else 0
             self.assertEqual(text.count('def is_usable_answer_line('), expected, f'{name} re-declares it')
             self.assertEqual(text.count('def _is_usable_answer_line('), 0, f'{name} keeps a private clone')
+
+
+class BackendRoutingOwnershipTests(unittest.TestCase):
+    """Dispatch belongs to the routing table, not to an individual backend.
+
+    A backend that reaches back into `backends` closes an import cycle and splits
+    the "which backend serves this task" decision across two places. The runner
+    therefore passes the task's backend override explicitly, and AGY rejects OAR
+    work instead of forwarding it.
+    """
+
+    def test_agy_does_not_reach_into_the_routing_table(self):
+        text = _read('agy.py')
+        self.assertNotIn('backends import', text)
+
+    def test_runner_forwards_the_task_backend_to_the_routing_table(self):
+        text = _read('runner.py')
+        call = "backend_for(task['agent'], task.get('backend'))"
+        self.assertEqual(text.count(call), 2, 'runner must route both run and control with the task backend')
+
+    def test_agy_rejects_oar_work_it_did_not_launch(self):
+        from agy import AgyBackend
+
+        backend = AgyBackend()
+        task = {'agent': 'agy', 'backend': 'oar'}
+        with self.assertRaises(ValueError):
+            backend.control(task, 'status')
+        with self.assertRaises(ValueError):
+            backend.run(None, task, lambda *a, **k: None)
