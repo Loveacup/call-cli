@@ -192,3 +192,16 @@ SCC 变化：`['acpx_backend','agy','agy_dynamic','agy_native','backends','oar_b
 **踩坑记录**：第一版用 AST 闭包判定“外部依赖只有 `json`”，漏掉了包在 `try/except` 块里的 `from .events import EventDecoder, TOOL_STATUSES, SUBSTANTIVE_EVENT_KINDS, safe_tool_id`（不在 `tree.body` 的直接节点上）。`py_compile` 不会报，运行期才 `NameError`。第二遍按“函数体内 Load 名 - 局部绑定 - 模块绑定 - builtins”重算，找出 6 个未定义名字，补齐导入后清零。**教训**：闭包分析必须遍历 `ast.Try` 内部，否则双导入样板里的名字全部漏掉。
 
 SCC 现状：只剩 `['bridge', 'release']`（`release_fences` schema 所有权横跨两模块，方案与风险已记录在 `backlog.md`，属中高风险决策项）。
+
+错误处理与重试审计（只读，2026-11-29，未改代码）：
+
+- **裸 `except:`**：0 处。
+- **宽泛 `except Exception`**：13 处（`release` 4、`skills` 2、`collab` 2、`runner`/`recovery`/`__init__` 各 1）。逐处核对，全部属于"捕获 → 分类 → 降级或重抛"：
+  - 4 处把一个失败转成 `receipt.phase='hold'` / `reason_code` / `BackendFailure`，属显式降级；
+  - `skills:97` 清理后 `raise`，`__init__:237` 释放占位后 `raise`，属保留原错误；
+  - `runner:100` 故意把异常替换为 `stage=runner reason=backend_*` 的固定诊断，避免泄漏宿主机信息；
+  - `collab:112` 启动失败后把任务标记 `unknown` 并写 `target_commands`，属状态收敛。
+- **异常类**：无重名，无平行定义。
+- **重试**：仅 `run_native` 一处重试循环，无第二套重试实现。
+
+**已知摩擦点（有意保留，不改）**：`collab.py:408` 的 CLI 顶层错误边界会把 `ModelSelectionError` 以外的消息统一替换成 `Action failed; inspect owned task status before retrying`，只保留 `error` 类型名。这是防泄漏设计，代价是参数校验失败（如 `start --group/--timeout` 组合被拒）时看不到具体原因。要诊断只能在 Python 侧直接调用复现，不能靠 CLI 输出。
