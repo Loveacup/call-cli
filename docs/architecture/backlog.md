@@ -429,3 +429,24 @@ flowchart TD
 **为什么必须同批做**：只搬 36 个符号到 `agy_replay.py` 不够 —— `agy_native -> agy_dynamic (run_dynamic)` 仍在，环只是换了顶点。必须同时把「native 失败回退 dynamic」的决策上移到路由层（与 `8be3c40` 把 OAR 分派上移 `backend_for` 同构），否则中间态更乱。
 
 **验收要求**：迁移后 36 个符号在 `agy_replay` 有唯一定义，`agy_native`/`agy_dynamic` 均从它导入；`run_dynamic` 的调用点上移且保留回退语义；`test_agy_native_owner` / `test_agy_dynamic` / `test_agy` / `test_reporting_timecheck` / `test_interruption_continuity` 全绿；SCC 扫描只剩 `bridge <-> release`。
+
+## `bridge <-> release` 环的技术条件（2026-11-29 分析，未改代码）
+
+**精确形状**（各一条边，极细）：
+
+- `release -> bridge`：`release.py:14/17` 需要 `Store, Origin, TurnFence, UNDELIVERED_PERMISSION_STATES`。
+- `bridge -> release`：仅 `bridge.py:1433/1435` 一处，在 `_finish_turn` 内、`auto_release` 为真时调用 `release_resources(db, task, source='preprompt-failure', ...)`。
+
+**为什么「上移调用点」不可行**：`_finish_turn` 在 `BEGIN IMMEDIATE` 事务内，`release_resources` 复用同一个 `db` 连接写 `release_fences` 与 `task.resource_state`。若把调用移到 runner 层另开事务，会把「结算事件写入」与「资源释放」拆成两个事务，存在中间态（事件已写入、释放未完成）。这不是风格问题，是原子性约束。
+
+**已排除的方案**：
+
+1. 上移调用点 —— 破坏事务原子性（见上）。
+2. 在 `bridge` 内联一份释放逻辑 —— 与 `release.py` 形成第二套实现，违反 SSOT，且 `Release.install` 建表与 fence 状态机需要一并复制。
+3. 全局注册回调（`bridge.set_release_hook`）—— 引入模块级可变状态，与「消除共享可变状态」直接冲突。
+
+**推荐方案**：把 `release_fences` 的写入与 `task.resource_state` 迁移下沉为独立叶子（如 `release_fence.py`，仅依赖 sqlite 与标准库），`release.py` 的 `release_resources` 与 `bridge._finish_turn` 都改调它；`release` 保留编排与 `Release.install`，`bridge` 不再导入 `release`。这样环解开，且 fence 状态机只有一个实现。
+
+**验收要求**：`bridge` 不再出现 `release import`；`release_fences` 写入路径唯一；`test_bridge`、`test_release_routes`、`test_lost_runner_recovery`、`test_runner`、`test_contract_parity` 全绿；SCC 扫描中 `['bridge','release']` 消失；新增门禁断言 `bridge.py` 不含 `release import` 且 `release_fence` 是 `release_fences` 的唯一写入者。
+
+**风险**：中等。涉及事务边界与释放幂等（`previous.get('state') == 'released'` 的短路），必须先在现网数据上确认没有第三方直接写 `release_fences`。
