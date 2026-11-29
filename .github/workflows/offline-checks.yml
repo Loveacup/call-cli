@@ -57,10 +57,12 @@ jobs:
             test_review_release_only test_writer_recovery test_recovery_status \
             test_review_findings test_agy_invalid_output \
             test_history_status_diagnostic test_native_history_candidate \
-            test_navigation_protocol
+            test_navigation_protocol \
+            test_contract_parity test_no_cycles test_task_states test_hermes_metadata
 
       - name: Node offline suite
         run: |
           set -euo pipefail
           node --test test_skill_stage.cjs test_shared_prompt.cjs test_models.cjs \
-            test_codex_ssh.cjs test_omp_extension.mjs test_control_identity.cjs
+            test_codex_ssh.cjs test_omp_extension.mjs test_control_identity.cjs \
+            test_release_backend.cjs
