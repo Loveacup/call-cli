@@ -430,7 +430,9 @@ flowchart TD
 
 **验收要求**：迁移后 36 个符号在 `agy_replay` 有唯一定义，`agy_native`/`agy_dynamic` 均从它导入；`run_dynamic` 的调用点上移且保留回退语义；`test_agy_native_owner` / `test_agy_dynamic` / `test_agy` / `test_reporting_timecheck` / `test_interruption_continuity` 全绿；SCC 扫描只剩 `bridge <-> release`。
 
-## `bridge <-> release` 环的技术条件（2026-11-29 分析，未改代码）
+## `bridge <-> release` 环（2026-11-29 分析 → 2026-11-30 已解除 `97491b3`）
+
+**结论**：环已消失。做法不是上移调用点（那条路当初排除是对的），而是把"释放"从 CLI 层剥离成 `release_fence.py`：`bridge` 在自己的 `BEGIN IMMEDIATE` 里直接调 `ReleaseFence.resources()`，共用连接，原子性不变，且不再 import `release`。配套抽出 `turn_fence.py` 与 `origin.py`。fence DDL 10 条与 HEAD 逐条比对完全相同。门禁 `test_no_cycles`。以下为当初的技术条件分析。
 
 **精确形状**（各一条边，极细）：
 
