@@ -166,3 +166,15 @@
 
 - `agy_native.py:2693` 手写的 600s 复核计时与 `events.ReviewTracker` 语义并不相同（本处 `notice_kind` 只有 `quiet` / `checkpoint`，另有 `owner.review_blocked` 与 `state == 'running'` 前置条件）。合并会改变对外事件字段，按「不为形式统一而合并语义不同的概念」保留现状。
 - `agy_dynamic.py` 对 `agy_native` 的 24 个私有符号依赖属于 `S08` 范围，须与内部拆解一并处理，本轮未单独改动。
+
+后端解环一轮（2026-11-29，`integration`）：
+
+- `a18c235` AGY 线缆文本规则抽到零依赖 `agy_lines.py`（三个哨兵常量、两个正则、四个纯谓词），`agy.py` 改为 re-export，门禁 `AnswerLinePredicateTests` 的权威位置随之迁到新模块
+- `5a9feba` `TurnResult` / `ModelSelectionError` 抽到 `backend_contract.py`，四个后端实现不再从路由表导入；`acpx_backend` 出环
+- `b3aee3d` AGY 审批与结论策略抽到 `agy_policy.py`（`AGY_APPROVALS`、`is_skip_permissions`、`permission_mode`、`prompt_guidance`、`outcome_note`），`agy.py` 只剩 `AgyBackend`
+- `8be3c40` 后端分派归路由表：`runner` 把 `task.get('backend')` 传给 `backend_for`，删除 `AgyBackend` 对 OAR 的转发，改为越界显式拒绝（`run` / `control` 各一处）
+- `e9cd743` 门禁 `BackendRoutingOwnershipTests`：`agy.py` 不得出现 `backends import`；`runner` 的 `run`/`control` 两处必须传 `task.get('backend')`；`AgyBackend` 对 OAR 任务必须抛 `ValueError`。双向反证实测：恢复裸调用与恢复反向导入各触发一次失败
+
+SCC 变化：`['acpx_backend','agy','agy_dynamic','agy_native','backends','oar_backend']`（6 模块）→ `['agy_dynamic','agy_native']`（2 模块）。新增低层模块 `agy_lines`、`agy_policy`、`backend_contract`，均为零依赖或单依赖叶子。
+
+过程记录：删除 OAR 转发后 `test_backend_immutability_and_no_cross_backend_control` 立刻失败，暴露「后端默认接住别的后端的任务」这一真实语义缺口。修法不是恢复转发（会重建环），而是越界显式拒绝——测试在这里是对的。

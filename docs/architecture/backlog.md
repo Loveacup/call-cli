@@ -65,9 +65,10 @@
 
 基于只读 AST 静态导入清点（`baseline.Gz1vkd/python-imports.json`，覆盖范围：`Tracked top-level Python runtime modules. Syntactic imports include lazy/conditional; no dynamic resolution or JS.`）：
 - **全局体量**：`19` 个顶层 Python 运行时模块，共 `63` 条唯一语法依赖边 `(module -> dep)`，分布于 `129` 个 AST `import` 行点位；另有 `4` 个零内部依赖叶模块（`events`、`git_worktree`、`recovery`、`transport`）。
-- **2 个强连通分量（SCC）**：
-  - `SCC-1`：`bridge <-> release`（`['bridge', 'release']`）；
-  - `SCC-2`：`acpx_backend` / `agy` / `agy_dynamic` / `agy_native` / `backends` / `oar_backend`（`['acpx_backend', 'agy', 'agy_dynamic', 'agy_native', 'backends', 'oar_backend']`）。
+- **强连通分量（SCC）现状（2026-11-29 更新）**：
+  - `SCC-1`：`bridge <-> release`（`['bridge', 'release']`，未动，留 `S09`）；
+  - `SCC-2`（原 `acpx_backend` / `agy` / `agy_dynamic` / `agy_native` / `backends` / `oar_backend` 六模块）**已收敛为 `['agy_dynamic', 'agy_native']`**：`acpx_backend`、`agy`、`backends`、`oar_backend` 均已出环；
+  - 新增三个低层模块：`agy_lines`（零内部依赖）、`agy_policy`（仅依赖 `agy_lines`）、`backend_contract`（零内部依赖）。
 - **明确边界声明（严禁误判）**：
   1. **人工核查优先级（Human Audit Priorities）**：上述 2 个 SCC 仅标示跨模块边界核查与评审关注重点；
   2. **不是启动死循环（Not Startup Import Deadlocks）**：全部闭环回边均为函数作用域延迟导入（`bridge:1348,1350`、`acpx_backend:203,205`、`agy:166,168,173,175,181,183`、`backends:47,49`、`oar_backend:102,104`、`agy_native:2346,2348,2624,2626`）或模块常量定义完成后的尾部晚绑定（`agy_native:1724,1730` -> `agy`），顶层模块加载期不存在循环阻塞；
@@ -415,3 +416,16 @@ flowchart TD
 - **门禁阻断条件（Gate Rule）**：
   1. 在 `architecture/ocs` 纯文档与独立公共基线分析阶段，所有工作严格停留在 `b4bcca2`（`141` 文件）与只读清单统计范围内，**不访问、不 diff、不修改**本地原仓 `0a63e0d` 或现役 `~/.hermes`/`~/.acpx`；
   2. 任何未来切片（尤其是 `S08`、`S09`、`S10` 或面向现役宿主部署的分支合并）在触及本地/现役检出前，必须先依据上述 `52 different` + `21 only_public` + `1 only_local`（`PLAN.md`）清单完成逐项合入/保留/退场核对并获得明确书面放行，防止覆盖未整合本地工作或误删 `PLAN.md` / 私有候选定制。
+
+## 当前遗留：`agy_dynamic <-> agy_native`（2026-11-29 量化）
+
+这是原 `SCC-2` 的最后一段，也是唯一仍在环内的后端边界。两向依赖各一句话：
+
+- `agy_dynamic -> agy_native`：23 个私有符号（`ProtocolError`、`snapshot`、`snapshot_tolerant`、`additions`、`first_replay`、`pending_question`、`_DEGRADABLE_HISTORY_REASONS`、`_TOOL_STATUS_RANK`、`_agent_chunks`、`_check_degraded_drained_tools`、`_collect_reconcile_tools`、`_extract_post_dialogue_entries`、`_has_attributed_load_fatal`、`_has_completed_fatal_line`、`_iter_retry_streams`、`_iter_salvage_slices`、`_prior_turn_tool_ids`、`_reconcile_drained`、`_retry_pipe_tool_ids`、`_safe_tool_status`、`_salvage_wire_signals`、`_slice_after_prompt_boundary`、`_updates_have_fatal`）。
+- `agy_native -> agy_dynamic`：`run_dynamic`（native 失败回退动态模式）。
+
+**传递闭包实测**：从上述 23 个符号出发，闭包为 **36 个符号、1077 行**（占 `agy_native` 3657 行的 29%）。额外 13 个为 `_attribute_attempt_updates`、`_coalesce_message_slots`、`_coalesce_user_chunks`、`_entry_text`、`_history_diagnostic`、`_reconcile_drained_tools`、`_reconcile_non_tail_slots`、`_reconcile_retry_messages`、`_safe_slot_type`、`_text_len`、`_tool_history_conflict`、`dialogue_body`、`history_sections`。
+
+**为什么必须同批做**：只搬 36 个符号到 `agy_replay.py` 不够 —— `agy_native -> agy_dynamic (run_dynamic)` 仍在，环只是换了顶点。必须同时把「native 失败回退 dynamic」的决策上移到路由层（与 `8be3c40` 把 OAR 分派上移 `backend_for` 同构），否则中间态更乱。
+
+**验收要求**：迁移后 36 个符号在 `agy_replay` 有唯一定义，`agy_native`/`agy_dynamic` 均从它导入；`run_dynamic` 的调用点上移且保留回退语义；`test_agy_native_owner` / `test_agy_dynamic` / `test_agy` / `test_reporting_timecheck` / `test_interruption_continuity` 全绿；SCC 扫描只剩 `bridge <-> release`。
