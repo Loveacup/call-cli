@@ -150,6 +150,8 @@
 - `fb5a2ae` `SETTLED_STATES` 单一来源（`bridge` 干预结算、`native_continuity` 交接前置、`runner` 退出码、`__init__` 干预提示）
 - `d654779` `AGY_MODES` 单一来源（`backends` 路由校验与 `recovery` 脱敏白名单）
 - `f62c04f` `FINALIZING_OPERATIONS` 单一来源（`__init__` 路由分支与 `release` 操作白名单）
+- `c9f65c7` 删除 `agy_native._split_attempt_for_turn`（零引用薄包装，`_attribute_attempt_updates` 仍被 3 处使用）
+- `a90ca5a` `is_usable_answer_line` 单一来源（`agy_dynamic` 与 `agy_native` 各有一份逐字相同的嵌套闭包，收敛到 `agy.py`，6 处调用改为共享谓词）
 - `1c08084` 传输探针预算修复，消除 `test_remote_client` 的高频假失败（详见 `S07` 条目）
 
 当前实测：全量 Python `Ran 698 tests in 859.354s, OK (skipped=18)`；Node `124 tests, 122 pass, 2 skip, 0 fail`。
