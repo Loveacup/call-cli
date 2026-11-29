@@ -459,3 +459,22 @@ flowchart TD
 所以下沉范围不是「只把写入搬走」，而是**把 `release_fences` 的 schema 所有权（建表 + 触发器 + 写入 + 读取投影）整体下沉为一个模块**，`release.py` 与 `bridge.py` 都从它引用。若只搬写入，触发器仍留在 `bridge`，schema 定义会继续分裂，等于没解决。
 
 据此，该批的最小范围是：叶子模块负责 `CREATE TABLE`、`PRAGMA` 探测、触发器、以及 insert/update 封装；`release.py` 保留编排（`Release` 状态机、reconcile、recover_native）；`bridge.py` 的 `TurnFence` 改为引用叶子提供的探测函数。风险相应升为**中高**，需在同一批内完成 schema 迁移且不改变任何列名与触发器语义，否则现网库会因 `CREATE TABLE IF NOT EXISTS` 与既有触发器不一致而静默走旧路径。
+
+## 候选：Hermes `state.db` 只读访问有两套实现（2026-11-29 审计，未改）
+
+**同一语义，两处实现**：
+
+- `release.py:143 _ended_owner()`：`home/'state.db'` → 拒绝 symlink → `sqlite3.connect(mode=ro)` → `PRAGMA query_only=ON` → `BEGIN` → 断言 `schema_version == [(32,)]` → 读 `sessions` 单行的 `end_reason/ended_at/source/profile_name`。
+- `native_continuity.py:130 _metadata(profile)`：`hermes_home/'state.db'` → 拒绝 symlink 且要求 parent 就是 home → 同样的只读连接与 `query_only` → 同样断言 `schema_version == [(32,)]` → **额外**校验 `sessions` 是 table、7 个列的类型、以及主键只有 `id` → yield 连接供上层查询。
+
+**差异**：`native_continuity` 版本严格得多；`release` 版本宽松。
+
+**收敛方案**：抽 `hermes_metadata.py` 叶子（`open_readonly(home)` 上下文管理器，统一 symlink 检查 + `schema_version` 断言 + `sessions` 表与列校验），两个模块都用严格版。
+
+**为什么今天不做**（三条硬约束）：
+
+1. **收紧即行为变更**：`release` 会从“宽松校验”变成“严格校验”。若某个 Hermes 版本的 `schema_version` 仍是 32 但列类型不同，`release` 的恢复路径会从接受变成拒绝——那是恢复能力的变化，不是等价重构。
+2. **落在高敏感路径**：`_ended_owner` 决定“原 owner 是否已终止”，被 `release` 的恢复/接管判定直接消费。改错会让恢复误判。
+3. **验证前提未满足**：必须先在**真实** `state.db` 上确认严格校验能通过，再谈迁移；本次只读审计没有跑这一步，不能凭“看起来一样”就合并。
+
+**落地前的验证清单**：真实 state.db 上跑严格校验（版本 32 / 列类型 / 主键）→ 通过才迁移；迁移后 `test_release_routes`、`test_lost_runner_recovery`、`test_native_history_candidate`、`test_collab` 全绿；两处 `sqlite3.connect` 直连消失，只剩叶子内一处。
