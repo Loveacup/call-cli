@@ -225,3 +225,21 @@ SCC 现状：只剩 `['bridge', 'release']`（`release_fences` schema 所有权�
 附带修正：`test_release_workflow` 固件的 `sessions` 只有 5 列（缺 `parent_session_id`、`model_config`），且 `INSERT` 未写列名；已补齐 7 列并显式列名。这是与版本号同源的第二个"测试环境漂移"。
 
 门禁 `MetadataVersionSourceTests` 双向反证：往 `release.py` 加回字面版本 → 失败；从已知集合移除 33 → 失败。
+
+解环：`bridge ↔ release`（`97491b3`）——全仓循环依赖归零。
+
+**为什么前四次都没做成**：每次都想"把调用点往上挪"。但 `release` 需要 Store 的连接管理、`release_target`、`_has_conflicting_writer`，于是 `_ExistingStore(Store)` 继承 Store 再覆盖 `__init__` 跳过建库副作用；而 `bridge._finish_turn` 要在自己的 `BEGIN IMMEDIATE` 里应用释放转换。两边各自都对，合起来是死结——上移调用点会破坏"事件已写、释放未完成"的原子性，这正是当初排除它的理由。
+
+**这次换的是切法**：不问"谁调谁"，问"释放到底是什么"。
+
+- `turn_fence.py`（182 行，零项目依赖）——持久化的 turn fence 状态机
+- `origin.py`——身份类型，`key()` 是唯一的所有权判据
+- `release_fence.py`——fence 的 schema（10 条 DDL：3 表 + 7 触发器）、资源释放转换、canonical 发布路径
+
+`bridge` 现在调 `ReleaseFence.resources()`，**同一个连接、同一个事务**，原子性原样保留，且不再 import `release`。`release.Release.install` / `._publish` 变成叶子的 `staticmethod` 别名（`is` 同一对象），`release_resources` 保留为薄委托——所有既有调用方一个字都没改。
+
+**证据**：294 项定向测试 OK；fence DDL 用 AST 提取与 HEAD 逐条比对，10 条完全相同；`resources()` 主体除缩进外与原文一致；26/26 产品模块可独立 import；`_ExistingStore` 仍然继承 Store（它确实需要），但依赖方向变成单向。
+
+**门禁** `test_no_cycles.py`：全仓无环、`bridge` 不得 import `release`、`TurnFence`/`Origin`/`ReleaseFence` 各只在一处声明。双向反证：重新引入 `from .release import` → 2 项失败；在 `bridge` 里重复定义 `Origin` → 1 项失败。
+
+**依赖终态**：`release → bridge`（单向，Store 的连接管理确实是它的依赖）；`bridge → origin, turn_fence, release_fence, recovery, skills`；三个叶子零回边。没有为了追"零依赖"把 Store 拆成碎片——那只是把复杂性推给调用方，过不了 Deletion Test。
