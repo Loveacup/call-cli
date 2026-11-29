@@ -178,3 +178,17 @@
 SCC 变化：`['acpx_backend','agy','agy_dynamic','agy_native','backends','oar_backend']`（6 模块）→ `['agy_dynamic','agy_native']`（2 模块）。新增低层模块 `agy_lines`、`agy_policy`、`backend_contract`，均为零依赖或单依赖叶子。
 
 过程记录：删除 OAR 转发后 `test_backend_immutability_and_no_cross_backend_control` 立刻失败，暴露「后端默认接住别的后端的任务」这一真实语义缺口。修法不是恢复转发（会重建环），而是越界显式拒绝——测试在这里是对的。
+
+后端解环收尾（`d8cea3b`）：
+
+`agy_dynamic <-> agy_native` 是原 `SCC-2` 的最后一段。**先验证了反向边能否上移，结论是不能**：`run_dynamic` 的调用点在 `run_native` 内部，需要 native 会话中途建立的 `owner` / `binding` / `baseline` / `policy`，不是入口处的选择器问题，因此不像 `8be3c40` 的 OAR 分派那样可以移到 `backend_for`。
+
+于是解法反过来：不碰回退，让 `agy_dynamic` 不再依赖 `agy_native`。
+
+- 抽取 36 个重放/观察符号（23 个 `agy_dynamic` 直接导入 + 13 个传递依赖）到 `agy_replay.py`，共 1077 行；`agy_native` 3654 → 2651 行
+- `agy_dynamic` 的 23 符号导入改为 `agy_replay`，对 `agy_native` 引用清零
+- 门禁 `AgyReplaySeamTests`：`agy_dynamic.py` 不得出现 `agy_native`；23 个 seed 符号在 `agy_replay` 各声明一次、在 `agy_native` 与 `agy_dynamic` 声明 0 处。双向反证各触发一次失败（动态侧恢复反向导入、native 侧重新声明 helper）
+
+**踩坑记录**：第一版用 AST 闭包判定“外部依赖只有 `json`”，漏掉了包在 `try/except` 块里的 `from .events import EventDecoder, TOOL_STATUSES, SUBSTANTIVE_EVENT_KINDS, safe_tool_id`（不在 `tree.body` 的直接节点上）。`py_compile` 不会报，运行期才 `NameError`。第二遍按“函数体内 Load 名 - 局部绑定 - 模块绑定 - builtins”重算，找出 6 个未定义名字，补齐导入后清零。**教训**：闭包分析必须遍历 `ast.Try` 内部，否则双导入样板里的名字全部漏掉。
+
+SCC 现状：只剩 `['bridge', 'release']`（`release_fences` schema 所有权横跨两模块，方案与风险已记录在 `backlog.md`，属中高风险决策项）。
