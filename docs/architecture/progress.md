@@ -243,3 +243,17 @@ SCC 现状：只剩 `['bridge', 'release']`（`release_fences` schema 所有权�
 **门禁** `test_no_cycles.py`：全仓无环、`bridge` 不得 import `release`、`TurnFence`/`Origin`/`ReleaseFence` 各只在一处声明。双向反证：重新引入 `from .release import` → 2 项失败；在 `bridge` 里重复定义 `Origin` → 1 项失败。
 
 **依赖终态**：`release → bridge`（单向，Store 的连接管理确实是它的依赖）；`bridge → origin, turn_fence, release_fence, recovery, skills`；三个叶子零回边。没有为了追"零依赖"把 Store 拆成碎片——那只是把复杂性推给调用方，过不了 Deletion Test。
+
+僵尸任务排查（2026-11-30，只读）：
+
+- **活跃僵尸 0 个**。`queued`/`running`/`cancelling` 口径下没有任何任务；此前记录的 `79476c0be46f4274` 现为 `completed`（gateway 重启时的恢复逻辑已处理）。
+- 任务库分布：`closed` 815、`completed` 388、`unknown` 92、`cancelled` 25。
+- **92 个 `unknown` 不是僵尸**：它们是产品语义里的正确终态（native 会话中断后不做猜测），属真实历史记录而非结构性垃圾。删除等于删历史，需产品决策，未动。
+- `release_fences` 551 条，**孤儿 0 条**（每条都能对应到现存任务）。
+- 唯一真垃圾：`turn_fences` 1 条，任务 `16521aebe1734e20`（`pid_not_found`）已在 tasks 表中不存在。一条记录、零业务影响，未动。
+
+状态词表归位（`task_states.py`）：
+
+任务状态此前散落为 60+ 处字符串字面量，且 `ACTIVE_STATES`/`SETTLED_STATES` 声明在 `bridge`。现在 `task_states.py` 是权威词表（9 个状态 + 两个集合 + receipt 状态常量），`bridge` re-export、`native_continuity` 直指。门禁 `test_task_states`：任何赋给 task 的 state 字面量必须在词表内（按变量名排除 `receipt`/`safe_receipt`/`previous`，因为 receipt 的 `state` 是另一套只含 `released` 的语义）。反证：把 `'cancelling'` 改成 `'canceled'` → 2 项失败。
+
+**字面量仍留在调用点**：`task['state'] == 'cancelling'` 比常量更易读，改常量只会牺牲可读性换形式统一。门禁是把关的地方。
