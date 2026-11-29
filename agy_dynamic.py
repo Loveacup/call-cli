@@ -5,7 +5,7 @@ import time
 import uuid
 
 try:
-    from .agy_native import (
+    from .agy_replay import (
         ProtocolError, snapshot, snapshot_tolerant, additions, first_replay, pending_question,
         _DEGRADABLE_HISTORY_REASONS, _TOOL_STATUS_RANK, _agent_chunks,
         _check_degraded_drained_tools, _collect_reconcile_tools, _extract_post_dialogue_entries,
@@ -25,7 +25,7 @@ try:
     )
     from .agy_policy import outcome_note
 except ImportError:
-    from agy_native import (
+    from agy_replay import (
         ProtocolError, snapshot, snapshot_tolerant, additions, first_replay, pending_question,
         _DEGRADABLE_HISTORY_REASONS, _TOOL_STATUS_RANK, _agent_chunks,
         _check_degraded_drained_tools, _collect_reconcile_tools, _extract_post_dialogue_entries,

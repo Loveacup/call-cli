@@ -265,3 +265,35 @@ class BackendRoutingOwnershipTests(unittest.TestCase):
             backend.control(task, 'status')
         with self.assertRaises(ValueError):
             backend.run(None, task, lambda *a, **k: None)
+
+
+class AgyReplaySeamTests(unittest.TestCase):
+    """Replay/observation helpers live in one leaf module.
+
+    `agy_dynamic` needs the same update-stream helpers as `agy_native`, and
+    `agy_native` needs to fall back into `run_dynamic`. That pair was a cycle until
+    the helpers moved to `agy_replay`: the fallback stays a one-way call, and the
+    dynamic mode must never import the native module again.
+    """
+
+    REPLAY_SYMBOLS = (
+        'ProtocolError', 'snapshot', 'snapshot_tolerant', 'additions', 'first_replay',
+        'pending_question', '_DEGRADABLE_HISTORY_REASONS', '_TOOL_STATUS_RANK', '_agent_chunks',
+        '_check_degraded_drained_tools', '_collect_reconcile_tools',
+        '_extract_post_dialogue_entries', '_has_attributed_load_fatal',
+        '_has_completed_fatal_line', '_iter_retry_streams', '_iter_salvage_slices',
+        '_prior_turn_tool_ids', '_reconcile_drained', '_retry_pipe_tool_ids',
+        '_safe_tool_status', '_salvage_wire_signals', '_slice_after_prompt_boundary',
+        '_updates_have_fatal',
+    )
+
+    def test_dynamic_mode_does_not_import_the_native_module(self):
+        self.assertNotIn('agy_native', _read('agy_dynamic.py'))
+
+    def test_replay_helpers_are_declared_only_in_the_replay_leaf(self):
+        replay, native, dynamic = _read('agy_replay.py'), _read('agy_native.py'), _read('agy_dynamic.py')
+        for name in self.REPLAY_SYMBOLS:
+            pattern = re.compile(r'^(?:def|class) %s\(|^%s\s*=' % (name, name), re.MULTILINE)
+            self.assertEqual(len(pattern.findall(replay)), 1, f'{name} must be declared once in agy_replay.py')
+            self.assertEqual(len(pattern.findall(native)), 0, f'{name} still declared in agy_native.py')
+            self.assertEqual(len(pattern.findall(dynamic)), 0, f'{name} declared in agy_dynamic.py')
