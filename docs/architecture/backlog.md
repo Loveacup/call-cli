@@ -478,3 +478,24 @@ flowchart TD
 3. **验证前提未满足**：必须先在**真实** `state.db` 上确认严格校验能通过，再谈迁移；本次只读审计没有跑这一步，不能凭“看起来一样”就合并。
 
 **落地前的验证清单**：真实 state.db 上跑严格校验（版本 32 / 列类型 / 主键）→ 通过才迁移；迁移后 `test_release_routes`、`test_lost_runner_recovery`、`test_native_history_candidate`、`test_collab` 全绿；两处 `sqlite3.connect` 直连消失，只剩叶子内一处。
+
+## 严重：`state.db` 版本断言过时（2026-11-29 实测，未改）
+
+**实测事实**：本机 `~/.hermes/state.db` 的 `SELECT version FROM schema_version` 返回 **`[(33,)]`**（4.6 GB，4769 条 sessions，其中 3679 条有 `end_reason`）。
+
+**代码断言**：`native_continuity.py:144` 与 `release.py:148` 都硬断言 `== [(32,)]`，否则抛 `ValueError('Unsupported ... schema')`。
+
+**后果（按调用链推导，未在生产触发验证）**：
+
+1. `release._ended_owner()` 被 `Release.build_receipt`（`release.py:170`）调用 → `prepare()` → `release_only_task` → CLI `release_only`。在当前 Hermes 版本下会抛 `Unsupported owner metadata schema`，**release_only 路径不可用**。
+2. `native_continuity._metadata()` 被 `_allows`（`:66`）与 `_compression_ancestor`（`:160`）调用。`_allows` 外层的 `except (sqlite3.Error, OSError, ValueError): return False` 会把版本不匹配**静默转成拒绝**，所以 `NativeStore` 的跨 session 授权在当前环境恒为 False —— 安全方向是 fail-closed，但原生会话续接能力实际失效。
+
+**为什么测试没发现**：`test_native_ended_owner.py:18` 与 `test_native_continuity.py:23` 的固件都写 `INSERT INTO schema_version VALUES (32)`，测试环境与生产环境漂移。
+
+**修复方向（需决策，不是机械重构）**：
+
+- 首选：**用结构校验替代版本号校验**。`native_continuity` 已经完整校验了 `sessions` 是 table、7 个列的类型、主键只有 `id`，版本号是冗余约束；若结构能兼容 33，放开版本号即可。`release._ended_owner` 需要补上同样的结构校验再放开。
+- 次选：接受一个显式支持的版本集合（如 `{32, 33}`），由 Hermes 升级节奏驱动，但仍会在每次上游升级时再次断裂。
+- 不可接受：直接把 32 改成 33（下次升级再断一次，且不解决结构未知的风险）。
+
+**落地前必须先做**：在真实 `state.db` 上验证 33 版的 `sessions` 结构与代码期望一致（本次实测：列类型 0 处不匹配、主键为 `['id']`，结构与 32 描述相符，**支持放开版本号**）。然后跑 `test_native_ended_owner`、`test_native_continuity`、`test_release_routes`、`test_lost_runner_recovery`，并把固件的 `32` 改成与生产一致的版本或改成参数化。
