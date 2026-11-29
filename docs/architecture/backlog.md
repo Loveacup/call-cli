@@ -450,3 +450,12 @@ flowchart TD
 **验收要求**：`bridge` 不再出现 `release import`；`release_fences` 写入路径唯一；`test_bridge`、`test_release_routes`、`test_lost_runner_recovery`、`test_runner`、`test_contract_parity` 全绿；SCC 扫描中 `['bridge','release']` 消失；新增门禁断言 `bridge.py` 不含 `release import` 且 `release_fence` 是 `release_fences` 的唯一写入者。
 
 **风险**：中等。涉及事务边界与释放幂等（`previous.get('state') == 'released'` 的短路），必须先在现网数据上确认没有第三方直接写 `release_fences`。
+
+**补充实测（同日，写入者与 schema 所有权）**：`release_fences` 的 DML 共 8 处（`release.py:203,238,357,647,708,725,883` 与 `:70` 建表），全部集中在 `release.py`，这一点支持下沉。但 `bridge.py` 对该表还有**结构性**依赖，不是纯读取：
+
+- `bridge.py:210-225`（`TurnFence`）在触发器定义里用 `_release_fences_has_data` 探测表与 `data` 列，并写 `NOT EXISTS (SELECT 1 FROM release_fences WHERE task=OLD.id ...)` 的条件；
+- `bridge.py:1469-1470` 在 `finish_close` 里读 `receipt`。
+
+所以下沉范围不是「只把写入搬走」，而是**把 `release_fences` 的 schema 所有权（建表 + 触发器 + 写入 + 读取投影）整体下沉为一个模块**，`release.py` 与 `bridge.py` 都从它引用。若只搬写入，触发器仍留在 `bridge`，schema 定义会继续分裂，等于没解决。
+
+据此，该批的最小范围是：叶子模块负责 `CREATE TABLE`、`PRAGMA` 探测、触发器、以及 insert/update 封装；`release.py` 保留编排（`Release` 状态机、reconcile、recover_native）；`bridge.py` 的 `TurnFence` 改为引用叶子提供的探测函数。风险相应升为**中高**，需在同一批内完成 schema 迁移且不改变任何列名与触发器语义，否则现网库会因 `CREATE TABLE IF NOT EXISTS` 与既有触发器不一致而静默走旧路径。
