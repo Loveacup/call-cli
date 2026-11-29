@@ -20,7 +20,7 @@ except ImportError:
 
 
 def control(task, action, timeout=20):
-    return backend_for(task['agent']).control(task, action, timeout)
+    return backend_for(task['agent'], task.get('backend')).control(task, action, timeout)
 
 
 def run_task(db_path, task_id, *, turn=None, launch_id=None, epoch=None):
@@ -85,7 +85,7 @@ def run_task(db_path, task_id, *, turn=None, launch_id=None, epoch=None):
     task = store.get(task_id)
     emit('started',task['device']+'/'+task['agent'])
     try:
-        result = backend_for(task['agent']).run(store, task, emit)
+        result = backend_for(task['agent'], task.get('backend')).run(store, task, emit)
         text = None
         if task['agent'] in {'agy','omp'} and result.state == 'unknown':
             text = (task['agent'].upper()+' task '+task_id+' turn '+str(turn)+' needs initiator attention: '
