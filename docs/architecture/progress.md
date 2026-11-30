@@ -300,3 +300,17 @@ SCC 现状：只剩 `['bridge', 'release']`（`release_fences` schema 所有权�
 - 注释回到 `d890b4e~1` 重做，每条只描述它真实覆盖的范围，逐条核对"注释后第一条语句"。
 
 **教训**：`ast.dump` 相同只证明没有改逻辑，不证明注释描述准确；测试全绿只证明门禁没报错，不证明门禁看到了它该看的。两件事都要靠独立复审去撞。
+
+CLI 错误边界（`collab.py`，`06c37b6`）——收尾前修的最后一个真缺陷。
+
+原行为：除 `ModelSelectionError` 外，一切异常都被替换成 `Action failed; inspect owned task status before retrying`。意图是对的（CLI 跨宿主驱动，原始异常文本带绝对路径、进程标识和上游传输噪声），但把**拒绝**也一起替换了——参数传错的人被指向"去查任务状态"，而他该看的是自己那次调用。这个坑在本轮绊了我两次（`start` 和 `wait`），两次都只能靠读库才弄清原因。
+
+现在的分界：
+
+- `ValueError`（参数被拒、转换被拒）→ **保留原文**，因为那是一句规则陈述：`--client is required for this action`、`active writers must settle first`
+- 其中仍然脱敏绝对路径，防止将来某条规则插值了路径
+- `ModelSelectionError` → 保留原文（原本就是这样）
+- `PermissionError` → **仍然隐藏** —— 告诉调用方"这个任务存在但不是你的"本身就是泄漏，而且他无法据此修正调用
+- 其余（IO、sqlite、未预期）→ 仍然替换
+
+验证：`status --task` 用错误 client 仍返回 generic（PermissionError）；`start` 缺 `--client` 现在返回 `--client is required for this action`（ValueError）。6 项新测试覆盖四种分支，82 项 `test_collab`/`test_contract_parity`/`test_omp_bridge` 全绿。
