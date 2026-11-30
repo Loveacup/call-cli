@@ -19,7 +19,7 @@ release ──> bridge, origin, turn_fence, release_fence, hermes_metadata, reco
 
 七个零依赖叶子；`bridge` 不再回头指 `release`；全仓 **0 个循环**。
 
-查证：`python3 -c "from scripts_probe import cycles"` 或直接看 `test_no_cycles`（CI 里跑）。
+查证：`python3 -B -m unittest -q test_no_cycles`（同样在 CI 的枚举列表里，不是只在你机器上跑）。
 
 ## 八条验收标准
 
