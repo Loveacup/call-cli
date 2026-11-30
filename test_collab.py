@@ -959,8 +959,8 @@ class PublicErrorMessageTests(unittest.TestCase):
         self.assertEqual(collab.public_message(ValueError(message)), message)
 
     def test_a_path_inside_a_rejection_is_scrubbed(self):
-        out = collab.public_message(ValueError('Not a git worktree: /Users/alexcai/code/thing'))
-        self.assertNotIn('/Users/alexcai', out)
+        out = collab.public_message(ValueError('Not a git worktree: /Users/example/code/thing'))
+        self.assertNotIn('/Users/example', out)
         self.assertIn('<path>', out)
 
     def test_an_io_failure_is_replaced_entirely(self):
