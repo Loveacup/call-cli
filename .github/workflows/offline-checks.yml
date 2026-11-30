@@ -58,7 +58,8 @@ jobs:
             test_review_findings test_agy_invalid_output \
             test_history_status_diagnostic test_native_history_candidate \
             test_navigation_protocol \
-            test_contract_parity test_no_cycles test_task_states test_hermes_metadata
+            test_contract_parity test_no_cycles test_task_states test_hermes_metadata \
+            test_reporting_timecheck test_agy_aliases test_runner.RunnerContractTests
 
       - name: Node offline suite
         run: |

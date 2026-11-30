@@ -34,5 +34,12 @@ ACTIVE_STATES = frozenset({QUEUED, RUNNING, CANCELLING})
 #: settled even though the session is still open for the next one.
 SETTLED_STATES = frozenset({COMPLETED, WAITING_REPLY, CANCELLED})
 
-#: The single state a release receipt ever carries.
+#: The states a release receipt ever carries. A receipt tracks a different thing than a
+#: task does: it records whether the *resources* were handed back, and 'unknown' there
+#: means the attempt could not be verified. Two machines, two vocabularies, one key name.
 RECEIPT_RELEASED = 'released'
+RECEIPT_NOT_PREPARED = 'not_prepared'
+RECEIPT_UNKNOWN = 'unknown'
+
+#: Every state a release receipt may hold.
+RECEIPT_STATES = frozenset({RECEIPT_RELEASED, RECEIPT_NOT_PREPARED, RECEIPT_UNKNOWN})
