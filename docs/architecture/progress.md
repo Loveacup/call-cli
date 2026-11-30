@@ -277,3 +277,26 @@ SCC 现状：只剩 `['bridge', 'release']`（`release_fences` schema 所有权�
 **为什么不进一步拆**：1817-2203 这 387 行读 **50 个外部名字**，并且突变 `owner.pending_drained`、`owner.pending_retry_state`、`owner.drained_public_text`、`owner.drained_line_pending` 四个可变缓冲区，还调 `emit` 与三个 `_note_*` 闭包。抽成函数要么传 50 个参数，要么传整个上下文对象——两条都是把复杂性从"一个长函数"搬到"一组紧耦合函数"，Deletion Test 否掉。四个 teardown 嵌套函数同理（闭包捕获 `owner`/`binding`/`cleanup_token`）。
 
 **这一批做了什么、没做什么**：做到了"1323 行可以分段读、每段能说出职责"；**没有**降低复杂度，行数还多了 30。这是可读性和后续拆分的前置条件，不冒充架构改进。
+
+独立复审（AGY g4a，只读任务 `59eab2b04d904a7d`，165 事件）：**三条结论全部不成立，七个缺陷全是真的**。
+
+这是这几轮里最有价值的一次复审——它找到的每一处，我的自检都放过了：
+
+**① 状态门禁比声称的弱**
+
+- `_assigned_task_states()` 只匹配 `obj['state'] = 'x'` 与 `.update(state='x')`，**漏掉 `dict(..., state='completed')`**，所以门禁实际只看到 8/9 个状态，`completed` 从头到尾没被检查过。
+- `RECEIPT_NAMES` 放了 `'previous'`，而 `previous` 是通用名（`agy_native`/`agy_replay`/`native_continuity` 都在用），`previous['state'] = 'canceled'` 会被静默跳过。
+- `test_the_vocabulary_covers_every_state_the_code_writes` 断言写成 `written - ALL_TASK_STATES`（和上一个测试重复），真正该查的是 `ALL_TASK_STATES - written`。
+
+**② CI 还漏三个门禁**：`test_reporting_timecheck`（events.py 模块边界不变式 + skill 契约 + 跨语言 fixture 一致性）、`test_agy_aliases`（三方别名一致性）、`test_runner.RunnerContractTests`。
+
+**③ 我加的 7 处阶段注释边界或描述是错的**。最直白的一处：`Guard and identity` 写"nothing above this point may touch the store"，而上面 1348 就在 `ensure_current(store, task)` 写库。
+
+**修复**：
+
+- 门禁改为**按值判断**而非按变量名排除：`receipt` 写入必须在 `RECEIPT_STATES`（新增，含 `released`/`not_prepared`/`unknown`），除 `receipt` 与 `dict(...)` 外的一切写入必须在 `ALL_TASK_STATES`，`dict(...)` 落到合集兜底。扫描补齐四种形态（下标赋值、`.update()`、`dict()`、`{**base, 'state': …}`）与 `IfExp` 双分支。扫描命中数 27 → 44，九个状态全部可见。
+- 三条反证：拼错状态 → 2 项失败；**task 写成 receipt 状态 → 1 项失败**（原来漏掉的洞）；从词表删一个状态 → 2 项失败。
+- CI 补上三个文件（本地 22 项 OK / 7 秒）。
+- 注释回到 `d890b4e~1` 重做，每条只描述它真实覆盖的范围，逐条核对"注释后第一条语句"。
+
+**教训**：`ast.dump` 相同只证明没有改逻辑，不证明注释描述准确；测试全绿只证明门禁没报错，不证明门禁看到了它该看的。两件事都要靠独立复审去撞。
