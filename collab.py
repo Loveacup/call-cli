@@ -5,6 +5,7 @@ Only public runner events are retained; no raw subprocess logs are captured here
 """
 from __future__ import annotations
 import json
+import re
 import uuid
 import sqlite3
 import time
@@ -304,6 +305,28 @@ class Collaboration:
         return Origin('standalone', client, client, row[0])
 
 
+_GENERIC_FAILURE = 'Action failed; inspect owned task status before retrying'
+#: Absolute paths that must never reach a caller on another host.
+_ABSOLUTE_PATH = re.compile(r'/(?:Users|home|Volumes|private|tmp|var|opt)/[^\s\'"]*')
+
+
+def public_message(exc):
+    """What a caller outside this host is allowed to see about a failure.
+
+    A ValueError is a rejected argument or a refused transition: its text names the rule,
+    which is exactly what the caller needs to fix the call. Everything else — I/O, sqlite,
+    unexpected failures — is replaced, because that text routinely carries absolute paths,
+    process identity or upstream transport noise.
+
+    Paths are scrubbed even from a ValueError, since a rule added later may interpolate one.
+    """
+    if isinstance(exc, ModelSelectionError):
+        return str(exc)
+    if isinstance(exc, ValueError):
+        return _ABSOLUTE_PATH.sub('<path>', str(exc))
+    return _GENERIC_FAILURE
+
+
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
@@ -410,9 +433,9 @@ def main(argv=None):
         if action == 'wait' and isinstance(exc, sqlite3.OperationalError) and 'locked' in str(exc):
             print(json.dumps(dict(task=None, events=[], after=opts.get('after', 0), busy=True)))
             return 0
-        # Avoid raw transport exception messages, stderr and environment leakage.
-        message = str(exc) if isinstance(exc, ModelSelectionError) else 'Action failed; inspect owned task status before retrying'
-        print(json.dumps(dict(error=type(exc).__name__, message=message)))
+        # Avoid raw transport exception messages, stderr and environment leakage; a rejected
+        # argument or refused transition keeps its own wording so the caller can fix the call.
+        print(json.dumps(dict(error=type(exc).__name__, message=public_message(exc))))
         return 1
 
 

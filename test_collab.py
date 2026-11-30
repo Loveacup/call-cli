@@ -6,6 +6,7 @@ from pathlib import Path
 from contextlib import nullcontext
 from types import SimpleNamespace
 import collab
+from backend_contract import ModelSelectionError
 
 
 class CollaborationTests(unittest.TestCase):
@@ -939,3 +940,39 @@ class RequestScopeTests(unittest.TestCase):
         with collab.request_scope(polling=False, timeout=60):
             self.assertFalse(collab._polling.get())
             self.assertIsNone(collab._wait_deadline.get())
+
+
+class PublicErrorMessageTests(unittest.TestCase):
+    """What a caller on another host is told when the CLI fails.
+
+    The CLI is driven across host boundaries, so failures must not carry absolute paths,
+    process identity or transport noise. But a rejected argument has to say *why* — a
+    generic 'Action failed' trains the caller to guess instead of fixing the call.
+    """
+
+    def test_a_rejected_argument_keeps_its_reason(self):
+        self.assertEqual(collab.public_message(ValueError('--client is required for this action')),
+                         '--client is required for this action')
+
+    def test_a_refused_transition_keeps_its_reason(self):
+        message = 'Release-only requires unknown/HOLD; active writers must settle first'
+        self.assertEqual(collab.public_message(ValueError(message)), message)
+
+    def test_a_path_inside_a_rejection_is_scrubbed(self):
+        out = collab.public_message(ValueError('Not a git worktree: /Users/alexcai/code/thing'))
+        self.assertNotIn('/Users/alexcai', out)
+        self.assertIn('<path>', out)
+
+    def test_an_io_failure_is_replaced_entirely(self):
+        out = collab.public_message(OSError('disk full at /Volumes/22335/proj/x.sqlite3'))
+        self.assertEqual(out, collab._GENERIC_FAILURE)
+        self.assertNotIn('22335', out)
+
+    def test_a_model_selection_error_keeps_its_reason(self):
+        exc = ModelSelectionError('conflict')
+        self.assertEqual(collab.public_message(exc), 'conflict')
+
+    def test_the_generic_message_still_points_at_the_task(self):
+        # The old behaviour was not wrong, only over-applied: it remains the answer for
+        # anything the caller cannot act on.
+        self.assertIn('inspect owned task status', collab._GENERIC_FAILURE)
