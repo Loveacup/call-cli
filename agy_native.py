@@ -1358,6 +1358,9 @@ def run_native(store, task, emit, policy):
     decoder = None
     try:
         with device_lock(task):
+            # -- Guard and identity: refuse a cancelled turn before taking anything, then
+            #    take ownership of this turn. Everything below depends on owner and binding,
+            #    which is why nothing above this point may touch the store.
             if store.get(task['id'])['state'] == 'cancelling':
                 if task.get('native_session_id') and not task.get('native_cleanup', {}).get('session_unloaded'):
                     raise ProtocolError('Cancelled before resumed native session was unloaded; retain HOLD')
@@ -1366,6 +1369,8 @@ def run_native(store, task, emit, policy):
             owner = NativeOwner(task)
             binding = (task['id'], task['turn'], task['launch_id'], task.get('control_epoch', 1))
             cleanup_token = store.native_cleanup_owner(*binding)
+            # -- Teardown machinery: defined up front, before anything that can fail, so every
+            #    exit path below -- normal, cancelled, or raised -- has exactly one way out.
             def unload(context, *, fence_pending_intervention=False):
                 if getattr(owner,'close_attempted',False):
                     raise ProtocolError('Native unload already attempted; retain existing observation, no replay')
@@ -1491,6 +1496,8 @@ def run_native(store, task, emit, policy):
                     all_descendants_proven_stopped=False,
                     write_lock_retained=bool(task.get('write'))))
                 raise ProtocolError('Native cancel forwarded; internal stop unverified, retain HOLD; no automatic replay')
+            # -- Session bootstrap: bring the native session up, pick the mode and session, and
+            #    bind this turn to it. After this block the task record carries the session id.
             info = owner.initialize()
             store.update(task['id'], native_agent=info.get('agentInfo', {}), native_phase='initializing',
                 native_capabilities=dict(load_session=True, close_supported=True,
@@ -1549,6 +1556,8 @@ def run_native(store, task, emit, policy):
             emitted_tool_summary_by_id = {}
             emitted_questions_turn = set()
             interruption_notified_seqs = set()
+            # -- Event emission: the single funnel from wire events into the task's event log.
+            #    Everything the operator ever sees passes through this wrapper.
             def emit(kind, text, **extra):
                 interaction = extra.pop('interaction_seq', current_interaction)
                 dedupe_only = extra.pop('_degraded_dedupe', False)
@@ -1590,6 +1599,8 @@ def run_native(store, task, emit, policy):
                         notification_scope='originating-session',
                         next_action='Send explicit same-owner dialogue once foreground settles to continue from existing artifacts; do not replay the original prompt.',
                     )
+            # -- Prompt dispatch: assert this turn may still begin, then send the brief and read
+            #    the first response. A stale claim is rejected here rather than mid-stream.
             if not store.native_prompt_begin(*binding):
                 store.native_cancel_seal(*binding)
                 unload('preprompt-cancellation')
@@ -1613,6 +1624,8 @@ def run_native(store, task, emit, policy):
                     cancel_cleanup=cancel_cleanup, resumed=resumed,
                 )
                 return settled_result
+            #   Decoder state: what has arrived this turn, what has already been reported, and
+            #   what is still believed to be running. The loop below mutates these in place.
             decoder = EventDecoder()
             live_updates = []
             tool_last_status = {}
@@ -1784,7 +1797,12 @@ def run_native(store, task, emit, policy):
                 return ids
 
             blocker_notice = None
+            # -- Turn loop: each pass reloads the history, reconciles it against the incremental
+            #    view built so far, and decides whether the turn has reached an outcome. The loop
+            #    exits only through settlement or cancellation; a failed pass must leave the
+            #    observation record behind so a later runner can resume from it.
             while True:
+                #   Per-pass guard and history reload.
                 if check_cancel():
                     return cancel_cleanup(previous if previous is not None else snapshot(live_updates),
                                           notify=not getattr(owner, 'request_cancel_sent', False),
@@ -1814,6 +1832,10 @@ def run_native(store, task, emit, policy):
                         recovered.append((deferred, suffix, bool(suffix) and index+1 < len(history)
                             and history[index+1]['sessionUpdate'] in {'tool_call', 'user_message_chunk'}))
                         comparison[index] = history[index]
+                #   Reconcile: fold the reloaded history into the incremental view this turn has been
+                #   building, and track live tool state as it lands. This block reads most of the
+                #   turn's working set and mutates the owner's drain buffers -- it is the densest
+                #   part of the function and the reason the loop cannot be lifted out wholesale.
                 try:
                     commands = store.get(task['id']).get('commands', {})
                     cur_dialogues = _current_dialogue_texts(commands)
@@ -2201,6 +2223,8 @@ def run_native(store, task, emit, policy):
                     owner.drained_line_pending = ''
                     fresh = [e for sec in deg_sections.values() for e in sec]
                     recovered = []
+                #   Observation: persist what this pass saw, so an interrupted runner can be resumed
+                #   from the record rather than from memory.
                 effective_history = turn_history if not resumed_boundary_confirmed else history
                 previous = effective_history
                 now = time.time()
@@ -2257,6 +2281,7 @@ def run_native(store, task, emit, policy):
                 if owner.pending_drained:
                     continue
                 entry = store.native_dialogue_claim(*binding)
+                #   Dialogue claim: apply any pending operator intervention against the live turn.
                 if entry is not None:
                     if pending_question(decoder):
                         # An explicit input is not evidence that a background tail finished.
@@ -2368,6 +2393,8 @@ def run_native(store, task, emit, policy):
                         '' if (response_floor or is_board_navigation_only(d_ans) or d_diag is not None) else d_ans
                     )
                     continue
+                #   Outcome classification: is the turn still running, blocked on a question, or
+                #   finished? The branches below read the reconciled state, they do not mutate it.
                 current = store.get(task['id'])
                 active = (
                     any(e.get('status') not in {'completed','failed'} for e in turn_history
@@ -2440,6 +2467,7 @@ def run_native(store, task, emit, policy):
                             live_interaction_answers[current_interaction] = ''
                             live_wire_answers_by_seq[current_interaction] = []
                             response_history = []
+                #   Settlement: extract the answer from the response history and close the turn.
                 result_decoder = EventDecoder()
                 for item in response_history:
                     result_decoder.feed(dict(params=dict(update=item)))
@@ -2566,6 +2594,8 @@ def run_native(store, task, emit, policy):
                     return settled_result
                 review()
                 # Observation interval, never an execution deadline or generation prompt.
+                #   Review and drain: hand the turn back, then give the owner a bounded window to
+                #   flush anything still queued.
                 for _ in range(20):
                     owner.drain_pending(check_cancel=check_cancel)
                     current = store.get(task['id'])
