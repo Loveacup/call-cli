@@ -964,9 +964,9 @@ class PublicErrorMessageTests(unittest.TestCase):
         self.assertIn('<path>', out)
 
     def test_an_io_failure_is_replaced_entirely(self):
-        out = collab.public_message(OSError('disk full at /Volumes/22335/proj/x.sqlite3'))
+        out = collab.public_message(OSError('disk full at /Volumes/example/proj/x.sqlite3'))
         self.assertEqual(out, collab._GENERIC_FAILURE)
-        self.assertNotIn('22335', out)
+        self.assertNotIn('/Volumes', out)
 
     def test_a_model_selection_error_keeps_its_reason(self):
         exc = ModelSelectionError('conflict')
