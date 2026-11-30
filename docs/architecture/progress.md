@@ -257,3 +257,23 @@ SCC 现状：只剩 `['bridge', 'release']`（`release_fences` schema 所有权�
 任务状态此前散落为 60+ 处字符串字面量，且 `ACTIVE_STATES`/`SETTLED_STATES` 声明在 `bridge`。现在 `task_states.py` 是权威词表（9 个状态 + 两个集合 + receipt 状态常量），`bridge` re-export、`native_continuity` 直指。门禁 `test_task_states`：任何赋给 task 的 state 字面量必须在词表内（按变量名排除 `receipt`/`safe_receipt`/`previous`，因为 receipt 的 `state` 是另一套只含 `released` 的语义）。反证：把 `'cancelling'` 改成 `'canceled'` → 2 项失败。
 
 **字面量仍留在调用点**：`task['state'] == 'cancelling'` 比常量更易读，改常量只会牺牲可读性换形式统一。门禁是把关的地方。
+
+`run_native` 阶段标记（`agy_native.py`，1353 行含注释）：
+
+给 1323 行的单函数插入了 15 处阶段标记，**只加注释，AST 逐字节相同**（`ast.dump` 比对 HEAD 与工作区：`identical: True`，2651 → 2681 行）。
+
+阶段划分来自控制流分析，不是猜的：
+
+- **Guard and identity**（1361-1368）先拒绝已取消的 turn，再取得归属；`owner`/`binding` 从这里才开始存在
+- **Teardown machinery**（1369-1493）四个嵌套函数（`unload`/`check_cancel`/`flush_before_cancel`/`cancel_cleanup`）在任何可能失败的代码之前定义，保证每条退出路径都有出口
+- **Session bootstrap**（1494-1542）拉起会话、选定 mode、绑定 turn
+- **Event emission**（1552-1592）操作者能看到的一切都经这一个 wrapper
+- **Prompt dispatch**（1593-1615）断言本轮仍可开始，再发 brief 读首次响应
+- **Decoder state**（1616-1683）本轮到达了什么、已报告什么、什么仍被认为在运行
+- **Turn loop**（1787-2576）每轮重载历史、与增量视图对账、判定是否已到结局
+
+循环内部再分五段：per-pass guard / reconcile（1817-2203）/ observation（2204-2259）/ dialogue claim（2260-2370）/ outcome classification（2371-2442）/ settlement（2443-2566）/ review and drain。
+
+**为什么不进一步拆**：1817-2203 这 387 行读 **50 个外部名字**，并且突变 `owner.pending_drained`、`owner.pending_retry_state`、`owner.drained_public_text`、`owner.drained_line_pending` 四个可变缓冲区，还调 `emit` 与三个 `_note_*` 闭包。抽成函数要么传 50 个参数，要么传整个上下文对象——两条都是把复杂性从"一个长函数"搬到"一组紧耦合函数"，Deletion Test 否掉。四个 teardown 嵌套函数同理（闭包捕获 `owner`/`binding`/`cleanup_token`）。
+
+**这一批做了什么、没做什么**：做到了"1323 行可以分段读、每段能说出职责"；**没有**降低复杂度，行数还多了 30。这是可读性和后续拆分的前置条件，不冒充架构改进。
