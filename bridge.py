@@ -12,8 +12,10 @@ from pathlib import Path
 from contextlib import closing, contextmanager
 
 try:
+    from .events import QUIET_REVIEW_SECONDS
     from .turn_fence import TurnFence
 except ImportError:
+    from events import QUIET_REVIEW_SECONDS
     from turn_fence import TurnFence
 
 try:
@@ -430,6 +432,20 @@ class Store:
                 return False
             if db.execute('SELECT 1 FROM events WHERE task=? AND token=?', (task_id, token)).fetchone():
                 return False
+            elapsed = metadata.get('elapsed')
+            if metadata.get('quiet_notice') and metadata.get('notice_kind') == 'quiet' and type(elapsed) is int:
+                prior_row = db.execute(
+                    'SELECT data FROM events WHERE task=? ORDER BY rowid DESC LIMIT 1', (task_id,)
+                ).fetchone()
+                prior = json.loads(prior_row[0]) if prior_row else {}
+                prior_elapsed = prior.get('elapsed')
+                if (prior.get('turn') == event_turn and prior.get('quiet_notice')
+                        and prior.get('notice_kind') == 'quiet'
+                        and prior.get('kind') == kind and prior.get('text') == text[:8000]
+                        and type(prior_elapsed) is int
+                        and prior_elapsed // QUIET_REVIEW_SECONDS == elapsed // QUIET_REVIEW_SECONDS):
+                    return False
+                metadata['turn'] = event_turn
             if kind == 'question':
                 complete = getattr(text, 'identity_complete', True)
                 if not complete:
@@ -981,7 +997,7 @@ class Store:
                     raise ValueError('command_id already used with different parameters')
                 return task
             self._check_intent(task, expected_turn)
-            self._admit_controller(task, origin, expected_turn, command_id)
+            self._admit_controller(task, origin, expected_turn, command_id, reply=True)
             if command_id:
                 task.setdefault('reply_commands', {})[command_id] = intent
             if (task['state'] not in {'waiting_reply','completed'}
@@ -1035,16 +1051,27 @@ class Store:
         if expected_turn is not None and (type(expected_turn) is not int or expected_turn != task['turn']):
             raise ValueError('Observed turn is stale')
 
-    def _admit_controller(self, task, origin, expected_turn, command_id):
-        if not self._allows(Origin(**task.get('controller', task['origin'])).key(), origin):
-            raise PermissionError('Task belongs to another controller')
+    def _admit_controller(self, task, origin, expected_turn, command_id, *, reply=False):
+        controller = Origin(**task.get('controller', task['origin'])).key()
+        if self._same_principal(controller, origin):
+            return
+        if expected_turn is None or not command_id:
+            raise ValueError('Cross-controller continuation requires expected_turn and command_id')
+        if task['state'] not in SETTLED_STATES or task.get('release_epoch'):
+            raise ValueError('Controller transfer requires a settled unfenced task')
+        if reply and task.get('answers'):
+            raise ValueError('Partial answers belong to previous controller; explicit intervention required')
+        task.update(controller=dataclasses.asdict(origin), control_epoch=task.get('control_epoch', 1)+1)
+
+    def _can_access_task(self, task, origin):
+        return self._allows(Origin(**task.get('controller', task['origin'])).key(), origin)
 
     def _owned(self,db,task_id,origin):
         row=db.execute('SELECT * FROM tasks WHERE id=?',(task_id,)).fetchone()
         if not row:
             raise PermissionError('Task belongs to another Hermes session/topic')
         task = json.loads(row['data'])
-        if not self._allows(Origin(**task.get('controller', task['origin'])).key(), origin):
+        if not self._can_access_task(task, origin):
             raise PermissionError('Task belongs to another controller')
         return task
 
@@ -1073,7 +1100,6 @@ class Store:
             raise ValueError('clear_timeout must be boolean')
         if not prompt.strip():
             raise ValueError('Nonempty intervention required')
-        command_id = command_id or str(uuid.uuid4())
         launch = False
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -1104,6 +1130,7 @@ class Store:
                 raise ValueError('Native owner is unloading session; inspect final outcome before intervention')
             self._check_intent(task, expected_turn)
             self._admit_controller(task, origin, expected_turn, command_id)
+            command_id = command_id or str(uuid.uuid4())
             if task.get('intervention', {}).get('status') == 'pending':
                 raise ValueError('Another intervention is pending; wait or cancel it first')
             if task['state'] not in {'queued', 'running', 'cancelling', 'cancelled', 'completed', 'waiting_reply'}:
@@ -1146,6 +1173,8 @@ class Store:
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             task = self._owned(db, task_id, origin)
+            if not self._same_principal(Origin(**task.get('controller', task['origin'])).key(), origin):
+                return task, False
             entry = task.get('intervention', {})
             if (entry.get('status') == 'pending' and entry['source_turn'] == task['turn']
                     and not (type(task.get('turn_fenced')) is int and task['turn'] <= task['turn_fenced'])

@@ -5,7 +5,6 @@ comes from that module's verified set. Parent end_reason, not child end_reason,
 records compression publication. No SessionDB import (it probes broader state).
 """
 from contextlib import contextmanager
-import dataclasses
 import json
 import math
 import re
@@ -32,6 +31,11 @@ _NATIVE_SOURCES = frozenset({'cli', 'tui', 'desktop', 'acp', 'oneshot', 'local',
     'qqbot', 'yuanbao', 'relay'})
 
 
+def _sid_route(previous, origin):
+    return (not previous.chat_id and not previous.thread_id
+            and previous.session_key == previous.session_id and origin.session_key == origin.session_id)
+
+
 class NativeStore(Store):
     def __init__(self, path, hermes_home=None, hermes_root=None, *, action=None):
         self.hermes_home = Path(hermes_home) if hermes_home is not None else None
@@ -42,18 +46,25 @@ class NativeStore(Store):
     def _same_principal(self, owner, origin):
         if super()._allows(owner, origin):
             return True
-        if self.hermes_home is None:
-            return False
         try:
             previous = Origin(**json.loads(owner))
         except (TypeError, ValueError):
             return False
         if any(getattr(previous, key) != getattr(origin, key) for key in
-               ('profile', 'session_key', 'platform', 'chat_id', 'thread_id')):
+               ('profile', 'platform', 'chat_id', 'thread_id')):
+            return False
+        if origin.profile == 'standalone':
+            return previous._same_cli_principal(origin)
+        # A Hermes route key identifies where a session runs, not who owns it.
+        if previous.session_key != origin.session_key and not _sid_route(previous, origin):
             return False
         return self._compression_ancestor(previous.session_id, origin.session_id, origin.profile)
 
     def _allows(self, owner, origin):
+        if origin.profile == 'standalone':
+            # Standalone admission belongs to the CLI store, which checks the
+            # current task snapshot and runner under the writer transaction.
+            return super()._allows(owner, origin)
         if self._same_principal(owner, origin):
             return True
         if self.action not in {'list', 'status', 'events', 'reply', 'intervene', 'cancel', 'close', 'reconcile'}:
@@ -65,9 +76,7 @@ class NativeStore(Store):
         if any(getattr(previous, key) != getattr(origin, key) for key in
                ('profile', 'platform', 'chat_id', 'thread_id')):
             return False
-        sid_route = (previous.platform == 'cli' and not previous.chat_id and not previous.thread_id
-            and previous.session_key == previous.session_id and origin.session_key == origin.session_id)
-        if previous.session_key != origin.session_key and not sid_route:
+        if previous.session_key != origin.session_key and not _sid_route(previous, origin):
             return False
         try:
             with self._metadata(origin.profile) as db:
@@ -95,19 +104,6 @@ class NativeStore(Store):
                 raise ValueError('Ended-controller task is read-only until reconciled; reservation retained')
         return task
 
-    def _admit_controller(self, task, origin, expected_turn, command_id):
-        controller = Origin(**task.get('controller', task['origin'])).key()
-        if self._same_principal(controller, origin):
-            return
-        if expected_turn is None or not command_id:
-            raise ValueError('Cross-controller continuation requires expected_turn and command_id')
-        if task['state'] not in SETTLED_STATES or task.get('release_epoch'):
-            raise ValueError('Controller transfer requires a settled unfenced task')
-        if task.get('answers') and self.action == 'reply':
-            raise ValueError('Partial answers belong to previous controller; explicit intervention required')
-        task.update(controller=dataclasses.asdict(origin),
-                    control_epoch=task.get('control_epoch', 1)+1)
-
     def release_target(self, task_id, origin):
         return self._release_authorized(super().get(task_id), origin)
 
@@ -121,6 +117,8 @@ class NativeStore(Store):
         return task
 
     def get(self, task_id, origin=None):
+        if origin is not None and origin.profile == 'standalone':
+            return super().get(task_id, origin)
         task = super().get(task_id)
         if origin is not None and not (self._same_principal(Origin(**task['origin']).key(), origin)
                 or self._allows(Origin(**task.get('controller', task['origin'])).key(), origin)):
@@ -197,6 +195,8 @@ class NativeStore(Store):
         return False
 
     def list(self, origin, group=None):
+        if origin.profile == 'standalone':
+            return super().list(origin, group)
         # Only same-route owner identities are candidates; no foreign task data
         # leaves the Store. Each returned row passes the same authorization check.
         target = normalize_group(group)

@@ -4,7 +4,7 @@
 
 ## 调用约定
 
-以下 `ENTRY` 表示调用 `collab.py` 的命令，示例使用源码路径。把参数解析到实际环境，不执行占位值；所有后续调用复用同一 DB 和 `CLIENT_ID`。不同工具调用之间不要假设 shell 变量自动保留，应使用保存的精确参数。
+以下 `ENTRY` 表示调用 `collab.py` 的命令，示例使用源码路径。把参数解析到实际环境，不执行占位值；后续调用复用同一私有 DB，活跃任务必须继续使用原 `CLIENT_ID`。不同工具调用之间不要假设 shell 变量自动保留，应使用保存的精确参数。
 
 ```sh
 python3 /absolute/call-cli/collab.py --db /absolute/private/tasks.sqlite3 \
@@ -19,6 +19,7 @@ python3 /absolute/call-cli/collab.py --db /absolute/private/tasks.sqlite3 \
 跨设备使用协调主机已有 SSH 别名。Windows 目标增加 `--remote-shell powershell`，cwd 使用该设备上的绝对盘符路径。发起端的路径不会自动映射到目标；不要把损坏的盘符或引号“修好”后悄悄继续。
 
 - `--runtime` 取 `omp/codex/pi/hermes`：是发起方声明，不是认证。AGY 仅作执行端，不作为发起端或待验入口。
+- 同一协调主机、有效 OS 用户和 `--runtime` 的新连接可查看 runner 已不活跃的已结算或 HOLD 任务。跨连接续轮必须带 `--expected-turn` 和稳定的 `--command-id`。`CALL_CLI_PRINCIPAL` 仅用于测试覆盖默认主体；旧 UUID-only 任务不会自动绑定新主体。
 - `--agent` 仍取 omp/codex/pi/agy。新 AGY 默认 `ocs`，不按任务自动换模型；小写 `oc/oa/4c/4a/4h` 裸简称全部 off，加 s 为 native Swarm，加 t 为 native Teamwork 源码路径（须有命令广告，无 fallback）。简称与显式模式／路由冲突拒绝，完整 advertised ID/family 保持兼容。详见[简称与模式合同](../skill/references/agy-models.md)。旧任务不回填、其他 CLI 不变；源码、部署和真实业务验收分开报告。
 - `--write` 声明已授权编辑／测试与单 writer 目录占用互斥。**新启动**的 OMP/Codex/Pi/AGY 默认启用 `execution_policy: native-skip`（AGY 默认 `agy_approval: skip-permissions`；OMP/AGY 在 POSIX 与 Windows 均原生传参跳过审批与 CLI 目录限制，仅 ACPX Shared Runtime `fs/*` 回调仍受 `cwd` 子树限制，作为待 PM/用户决策的公开上游缺口），同时保留业务范围与任务/controller 身份隔离；仅 AGY 支持显式 `--agy-approval approve-all|approve-reads` 退回传统审批。缺 `execution_policy` 的既有运行中与历史任务不扩权，续轮保留各自原策略；源码改动在受支持部署与重载前不对运行中宿主生效。
 - `--backend oar` 是可选实验入口，仅用于新建本机 AGY 单代理任务。将 `CALL_CLI_OAR_DIST` 指向包含 `dist/` 的 `@botiverse/oar` 包根目录（已验证的集成夹具版本：0.121.0，Node.js 24+）。不指定时维持原路由，依赖缺失时不换后端或重跑。同一任务不能中途换后端。默认测试不要求 OAR；设置 `CALL_CLI_OAR_TEST_DIST` 指向上述包根后运行 `python3 -B -m unittest -q test_oar_coexist`，可验证真实 OAR 库和模拟执行端的集成，不等于真实 AGY 验收。
@@ -183,6 +184,8 @@ python3 /absolute/call-cli/collab.py --db /absolute/private/tasks.sqlite3 \
 python3 /absolute/call-cli/collab.py --db /absolute/private/tasks.sqlite3 \
   --client CLIENT_ID release_only --task TASK_ID --expected-turn OBSERVED_TURN --abandon
 ```
+
+`waiting_reply` 仅在没有待答问题、runner 已不活跃并显式传入 `--abandon` 时可释放。成功只解除资源占用，不改写业务状态，也不证明后端或脱离 runner 的进程已停止。
 
 Hermes `call_cli` 或 OMP `call_cli_omp` 对应参数为 `{"action":"release_only","task_id":"TASK_ID","expected_turn":1}`；明确接受风险时另加 `"abandon":true`。将 `1` 替换为实际观察到的 turn。检查 receipt 的资源状态、业务状态、operation 与风险；释放不是业务成功或全后代停写证明。普通 close/reconcile 仍按原证明门槛处理。
 

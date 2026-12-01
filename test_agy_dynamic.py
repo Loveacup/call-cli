@@ -70,6 +70,7 @@ class DynamicLifecycleTests(unittest.TestCase):
                         action = args.pop('action')
                         if action=='events': return dict(events=host.events(key, **args))
                         return dict(task=getattr(host, action)(key, **args))
+                    handle.client_id = key
                     db = host.store.path
                 start_args = dict(action='start', agent='agy', cwd=directory, prompt='synthetic workflow',
                     agy_mode='dynamic', model='gemini-4-argon', effort='low', write=True)
@@ -207,8 +208,7 @@ class DynamicLifecycleTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 c.permission(foreign, task['id'], expected_turn=1, command_id='foreign', permission_id=entry['id'],
                     script_sha256=entry['script_sha256'], decision='allow_once')
-            owner=c.store.get(task['id'])['origin']['session_id']
-            args=['--db',str(root/'tasks.db'),'--client',owner,'permission','--task',task['id'],
+            args=['--db',str(root/'tasks.db'),'--client',handle.client_id,'permission','--task',task['id'],
                 '--expected-turn','1','--command-id','deny','--permission-id',entry['id'],
                 '--script-sha256',entry['script_sha256'],'--decision','reject_once']
             self.assertEqual(collab.main(args),0)

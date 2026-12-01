@@ -284,9 +284,12 @@ def release_resources(db, task, *, source, actor, risk=None):
     return ReleaseFence.resources(db, task, source=source, actor=actor, risk=risk)
 
 
-def check_release_task(task):
-    if task['state'] not in {'unknown', 'closed'}:
+def check_release_task(task, *, abandon=False):
+    waiting = abandon and task['state'] == 'waiting_reply'
+    if not waiting and task['state'] not in {'unknown', 'closed'}:
         raise ValueError('Release-only requires unknown/HOLD; active writers must settle first')
+    if waiting and (task.get('questions') or task.get('question_id')):
+        raise ValueError('Pending questions must be resolved before abandoning a waiting task')
     if not _runner_inactive(task):
         raise ValueError('Runner activity unverified or still active; retain reservation')
 
@@ -526,9 +529,9 @@ def close_task(store, origin, task_id, expected_turn=None, backend=None):
         with store.connect() as db:
             return json.loads(db.execute('SELECT receipt FROM release_fences WHERE task=?', (task_id,)).fetchone()[0])
     controller = Origin(**task.get('controller', task['origin'])).key()
-    if not store._allows(controller, origin):
+    if not store._can_access_task(task, origin):
         raise PermissionError('Former controller has inspection rights only')
-    same = getattr(store, '_same_principal', store._allows)(controller, origin)
+    same = origin.profile == 'standalone' or store._same_principal(controller, origin)
     if expected_turn is None and same:
         expected_turn = task['turn']  # Legacy close has no business continuation intent.
     if type(expected_turn) is not int or expected_turn != task['turn']:
@@ -696,7 +699,7 @@ def recover_native(store, origin, task_id, expected_turn, operation, backend=Non
             # The same SQLite writer lock serializes this with claim_launch.
             if current['state'] == 'queued' and abandon:
                 return _retire_unlaunched_queue(db, current, origin)
-            check_release_task(current)
+            check_release_task(current, abandon=abandon)
             if current.get('native_owner_exit', {}).get('kind') == 'stdio-closed-exit-unverified' and not abandon:
                 return dict(state='unknown', phase='hold', stage='runner', reason_code='native_exit_unverified',
                     risk='Native owner may still be active; use release_only with abandon=true to explicitly accept this risk')
@@ -731,7 +734,7 @@ def recover_native(store, origin, task_id, expected_turn, operation, backend=Non
         raise ValueError('Recovery requires the observed expected_turn')
     if operation not in FINALIZING_OPERATIONS:
         raise ValueError('Unsupported recovery operation')
-    if not release_only and not store._allows(Origin(**task.get('controller', task['origin'])).key(), origin):
+    if not release_only and not store._can_access_task(task, origin):
         raise PermissionError('Former controller has inspection rights only')
     if task.get('resource_state') == 'released':
         with store.connect() as db:
@@ -779,7 +782,7 @@ def recover_native(store, origin, task_id, expected_turn, operation, backend=Non
         current = lookup(task_id, origin)
         if current != task:
             raise ValueError('Recovery snapshot changed')
-        if not release_only and not store._allows(Origin(**current.get('controller', current['origin'])).key(), origin):
+        if not release_only and not store._can_access_task(current, origin):
             raise PermissionError('Recovery controller authority changed')
         if existing and json.loads(existing[0]).get('state') == 'released':
             return json.loads(existing[0])

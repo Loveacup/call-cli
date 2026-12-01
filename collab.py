@@ -4,8 +4,12 @@ Client IDs are local capability handles, not authenticated native CLI identities
 Only public runner events are retained; no raw subprocess logs are captured here.
 """
 from __future__ import annotations
+import hashlib
 import json
+import os
+import pwd
 import re
+import socket
 import uuid
 import sqlite3
 import time
@@ -14,17 +18,31 @@ from contextvars import ContextVar
 from pathlib import Path
 from origin import Origin
 from bridge import (Store, build_origin_context, build_runtime_links, project_public_task,
-                    READ_ONLY_ACTIONS, ACTIVE_STATES)
+                    READ_ONLY_ACTIONS, ACTIVE_STATES, SETTLED_STATES, normalize_group)
 from runner import control as runner_control
 from updates import device_lock
 from backend_contract import ModelSelectionError
 from backends import BACKENDS, prepare_start
+from recovery import _runner_inactive
 
 DEFAULT_DB = Path.home()/'.hermes/plugin-data/call-cli/tasks.sqlite3'
 
 
 _polling: ContextVar[bool] = ContextVar('collab_polling', default=False)
 _wait_deadline: ContextVar[float | None] = ContextVar('collab_wait_deadline', default=None)
+
+
+def _cli_principal():
+    """Two local CLI invocations by the same OS user share one principal.
+
+    There is no host session lineage to prove this for CLI clients. The private
+    coordinator database is the trust boundary; the override is for testing.
+    """
+    return os.environ.get('CALL_CLI_PRINCIPAL') or f'{socket.gethostname()}:{pwd.getpwuid(os.geteuid()).pw_name}'
+
+
+def _client_digest(client):
+    return hashlib.sha256(client.encode()).hexdigest()
 
 
 @contextmanager
@@ -60,10 +78,49 @@ class _Store(Store):
                 db.execute('PRAGMA busy_timeout=0')
             yield db
 
+    def _can_access_task(self, task, origin):
+        previous = Origin(**task.get('controller', task['origin']))
+        if previous == origin:
+            return True
+        return (previous._same_cli_principal(origin)
+                and (task['state'] in SETTLED_STATES or task['state'] in {'unknown', 'closed'})
+                and _runner_inactive(task))
+
+    def get(self, task_id, origin=None):
+        if origin is None or origin.profile != 'standalone':
+            return super().get(task_id, origin)
+        task = super().get(task_id)
+        if not self._can_access_task(task, origin):
+            raise PermissionError('Task belongs to another controller')
+        return task
+
+    def list(self, origin, group=None):
+        if origin.profile != 'standalone':
+            return super().list(origin, group)
+        target = normalize_group(group)
+        if self.read_only and not self.path.exists():
+            return []
+        with self.ro_connect() as db:
+            rows = db.execute('''SELECT data FROM tasks WHERE CASE WHEN json_valid(owner) THEN
+                json_extract(owner, '$.profile') = 'standalone'
+                AND json_extract(owner, '$.platform') = ? ELSE 0 END''', (origin.platform,))
+            tasks = []
+            for row in rows:
+                task = json.loads(row['data'])
+                if (target is None or task.get('group') == target) and self._can_access_task(task, origin):
+                    tasks.append(task)
+            return tasks
+
     def _release_authorized(self, task, origin):
         # The public facade validates a device-local client/host capability first.
         if origin.profile not in {'standalone', 'omp-extension'}:
             raise PermissionError('Local recovery capability required')
+        previous = task.get('controller', task.get('origin', {}))
+        if (origin.profile == previous.get('profile') == 'standalone'
+                and previous.get('session_key') != previous.get('session_id')
+                and (origin.session_key == origin.session_id
+                     or previous.get('session_key') != origin.session_key)):
+            raise PermissionError("Recovery requires the task's CLI principal")
         return task
 
     def release_target(self, task_id, origin):
@@ -114,7 +171,7 @@ class Collaboration:
         except Exception as exc:
             with self.store.connect() as db:
                 db.execute('BEGIN IMMEDIATE')
-                current = self.store._owned(db, task['id'], Origin(**task['origin']))
+                current = self.store._owned(db, task['id'], Origin(**task.get('controller', task['origin'])))
                 if current['turn'] == task['turn'] and current['state'] == 'queued':
                     current.update(state='unknown', launch_error=type(exc).__name__)
                     self.store._target_commands(current, 'target_unknown')
@@ -126,7 +183,8 @@ class Collaboration:
         client = dict(client_id=str(uuid.uuid4()), declared_runtime=runtime)
         with self.store.connect() as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, declared_runtime TEXT NOT NULL)')
-            conn.execute('INSERT INTO clients VALUES (?,?)', (client['client_id'], runtime))
+            # The audit session ID may be public; it must not be a reusable handle.
+            conn.execute('INSERT INTO clients VALUES (?,?)', ('sha256:' + _client_digest(client['client_id']), runtime))
         return client
 
     def start(self, client, *, prompt, cwd, device='local', agent='codex',
@@ -294,11 +352,17 @@ class Collaboration:
         return dict(self.status(client, task_id), close_receipt=public_close_receipt(receipt))
 
     def origin(self, client):
-        if not self.store.path.exists():
+        if not self.store.path.exists() or client.startswith('sha256:'):
             raise PermissionError('Unknown client handle')
         with self.store.ro_connect() as conn:
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='clients'").fetchone():
                 raise PermissionError('Unknown client handle')
+            digest = _client_digest(client)
+            row = conn.execute('SELECT declared_runtime FROM clients WHERE id=?', ('sha256:' + digest,)).fetchone()
+            if row:
+                return Origin('standalone', digest, _cli_principal(), row[0])
+            # Legacy handles still authorize their exact original session. No
+            # principal can be inferred from an old task's random ID.
             row = conn.execute('SELECT declared_runtime FROM clients WHERE id=?', (client,)).fetchone()
         if not row:
             raise PermissionError('Unknown client handle')
@@ -370,7 +434,7 @@ def main(argv=None):
                            help='Observed active turn for proving runner death and fencing stale writes before release_only')
         if action == 'release_only':
             p.add_argument('--expected-turn', type=int, required=True,
-                           help='Explicitly abandon unknown task ownership; native/detached work may still be active')
+                           help='Observed turn of the task whose resource reservation is being recovered')
             p.add_argument('--abandon', action='store_true', help='Explicitly release ownership without stop proof after reviewing active-work risk')
         if action in {'events', 'wait'}:
             p.add_argument('--after', type=int, default=0)
