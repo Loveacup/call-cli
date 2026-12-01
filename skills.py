@@ -107,16 +107,19 @@ def target_request(task, request):
         from transport import command
     bootstrap = ("try{const p=JSON.parse(require('fs').readFileSync(0,'utf8'));"
                  "const m={exports:{}};new Function('require','module','exports',p.source)(require,m,m.exports);"
-                 "console.log(JSON.stringify(m.exports.run(p.request)));}catch{process.exitCode=1;}")
+                 "console.log(JSON.stringify(m.exports.run(p.request)));}"
+                 "catch(e){console.error(e && (e.stack || e.message) || String(e));process.exitCode=1;}")
     payload = dict(source=Path(__file__).with_name('skill-stage.cjs').read_text(), request=request)
     result = subprocess.run(command(task['device'], task.get('shell', 'posix'), ['node', '-e', bootstrap]),
                             input=json.dumps(payload).encode(), capture_output=True, timeout=60)
     if result.returncode:
         # Keep the child's own words: staging fails for reasons only it can name, and a
-        # bare "staging failed" sends the reader looking in the wrong place.
-        detail = result.stderr.decode('utf-8', 'replace').strip().splitlines()[-1:] or ['']
+        # bare "staging failed" sends the reader looking in the wrong place. The message is
+        # at the top of a stack trace, so take the head, not the tail.
+        lines = result.stderr.decode('utf-8', 'replace').strip().splitlines()
+        detail = ' | '.join(lines[:3]) if lines else 'no stderr'
         raise RuntimeError('Skill target staging failed (exit %d); no prompt submitted: %s'
-                           % (result.returncode, detail[0][:300]))
+                           % (result.returncode, detail[:400]))
     return json.loads(result.stdout)
 
 
