@@ -49,6 +49,36 @@ class UpdateTests(unittest.TestCase):
                 self.assertEqual(ensure_current(store, task, allow_upgrade=True)['decision'], 'deferred_busy')
             self.assertFalse(any('install' in call for call in calls))
 
+    def test_released_unknown_does_not_block_device(self):
+        # _check_writers already treats released/superseded as not holding the
+        # device; ensure_current must agree or ACPX can never upgrade again.
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from bridge import Store, Origin
+        from updates import ensure_current
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(Path(root)/'tasks.db'); origin = Origin('test','s','k')
+            stale = store.create(origin, 'local', 'omp', root, 'stale', False)
+            store.update(stale['id'], state='unknown', resource_state='released')
+            task = store.create(origin, 'local', 'omp', root, 'check', False)
+            installed = ['0.22.0']
+            def run(args, **kwargs):
+                if args == ['acpx','--version']: out = installed[0]
+                elif args[:2] == ['npm','view']: out = '"0.22.1"'
+                elif args == ['npm','root','-g']: out = '/fixture'
+                elif args[:2] == ['node','-e']:
+                    # two distinct probes: external-process scan, then package.json read
+                    out = 'idle' if '-axo' in args[2] or 'Get-CimInstance' in args[2] else '{"name":"acpx","repository":"https://github.com/openclaw/acpx"}'
+                elif args[:2] == ['npm','install']:
+                    installed[0] = '0.22.1'; out = 'ok'
+                else: raise AssertionError('unexpected: '+repr(args))
+                return SimpleNamespace(returncode=0, stdout=out.encode())
+            with patch('updates.DEFAULT_LOCK_ROOT', Path(root)/'locks'), patch('updates.subprocess.run', side_effect=run):
+                decision = ensure_current(store, task, allow_upgrade=True)['decision']
+            self.assertNotEqual(decision, 'deferred_busy')
+
     def test_registry_scalar_and_singleton_array(self):
         from updates import registry_version
         self.assertEqual(registry_version('"0.20.0"'),'0.20.0')

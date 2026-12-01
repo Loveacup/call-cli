@@ -65,7 +65,7 @@ def ensure_current(store,task, *, allow_upgrade=False):
             if outcome=='upgrade':
                 with store.connect() as db:
                     tasks=[json.loads(r['data']) for r in db.execute('SELECT data FROM tasks')]
-                busy=not exclusive or any(t['id']!=task['id'] and t.get('device_key',t['device'])==task.get('device_key',task['device']) and t['state'] in {'queued','running','cancelling','closing','unknown'} for t in tasks)
+                busy=not exclusive or any(t['id']!=task['id'] and t.get('device_key',t['device'])==task.get('device_key',task['device']) and t.get('resource_state') not in {'released','superseded'} and t['state'] in {'queued','running','cancelling','closing','unknown'} for t in tasks)
                 # A positive external-process observation blocks upgrades as well.
                 probe="""const cp=require('child_process');let rows;if(process.platform==='win32'){rows=cp.execFileSync('powershell',['-NoProfile','-Command',\"Get-CimInstance Win32_Process | Where-Object {$_.Name -match '^(node|acpx)(\\\\.exe)?$'} | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress\"],{encoding:'utf8'});rows=rows.trim()?JSON.parse(rows):[];if(!Array.isArray(rows))rows=[rows];}else{rows=cp.execFileSync('ps',['-axo','pid=,args='],{encoding:'utf8'}).split('\\n').map(x=>{let m=x.trim().match(/^(\\d+) (.*)$/);return m?{ProcessId:Number(m[1]),CommandLine:m[2]}:{}})}console.log(rows.some(x=>x.ProcessId!==process.pid&&/[\\\\/]acpx[\\\\/]/.test(x.CommandLine||'')&&!/node -e /.test(x.CommandLine||''))?'busy':'idle')"""
                 busy=busy or run(['node','-e',probe])!='idle'
