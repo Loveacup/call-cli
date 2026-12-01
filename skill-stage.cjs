@@ -4,7 +4,9 @@ const fs = require('fs'), path = require('path'), os = require('os'), crypto = r
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const excluded = name => name.startsWith('.') || ['node_modules', '__pycache__', 'auth.json'].includes(name) || /(?:\.pem|\.key)$/i.test(name) || /^(?:id_|credentials)/i.test(name);
 function directory(dir) {
-  try { fs.mkdirSync(dir, {mode: 0o700}); }
+  // recursive: the parent is $TMPDIR, which the OS may clear out from under us between
+  // runs; a non-recursive mkdir turns that into ENOENT for every staged skill.
+  try { fs.mkdirSync(dir, {mode: 0o700, recursive: true}); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   const stat = fs.lstatSync(dir);
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw Error('Unsafe skill directory');
