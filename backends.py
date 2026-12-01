@@ -22,7 +22,7 @@ except ImportError:
     from agy import AgyBackend
 
 
-BACKENDS = {name: AcpxBackend() for name in ('omp', 'codex', 'pi')}
+BACKENDS = {name: AcpxBackend() for name in ('omp', 'codex', 'pi', 'kiro')}
 BACKENDS['agy'] = AgyBackend()
 EXPLICIT_BACKENDS = frozenset({'acpx', 'oar'})
 _AGY_ALIASES = {

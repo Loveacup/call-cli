@@ -63,7 +63,7 @@ class OarCoexistTests(unittest.TestCase):
         from backends import BACKENDS, backend_for, prepare_start
         from collab import Collaboration
 
-        self.assertEqual(tuple(BACKENDS.keys()), ('omp', 'codex', 'pi', 'agy'))
+        self.assertEqual(tuple(BACKENDS.keys()), ('omp', 'codex', 'pi', 'kiro', 'agy'))
         self.assertNotIn('oar', BACKENDS)
         self.assertEqual(prepare_start('codex'), {'execution_policy': 'native-skip'})
         self.assertEqual(prepare_start('agy'), {

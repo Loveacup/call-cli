@@ -200,9 +200,15 @@ async function run(options, prompt, deps = {}) {
       savedEnv[k] = Object.prototype.hasOwnProperty.call(process.env, k) ? process.env[k] : undefined;
       process.env[k] = v;
     }
+    // acpx's SDK registry does not read ~/.acpx/config.json the way its CLI does, so an
+    // agent whose installed binary differs from acpx's built-in name cannot start here.
+    const launchRegistry = (typeof options.agent === 'string' && options.agent
+      && Array.isArray(options.agentArgv) && options.agentArgv.length)
+      ? sdk.createAgentRegistry({overrides: {[options.agent]: options.agentArgv}}) : undefined;
     runtime = sdk.createSharedAcpRuntime({cwd: options.cwd,
       permissionMode,
       nonInteractivePermissions: 'deny', ...timeout,
+      ...(launchRegistry ? {agentRegistry: launchRegistry} : {}),
       authCredentials: auth.authCredentials, authPolicy: auth.authPolicy});
     // This serializable public handle is restored from the coordinator's native
     // session-created record, not from a model-supplied provider session ID.

@@ -43,6 +43,8 @@ class AcpxBackend:
         for value in (model, effort):
             if value is not None and (not isinstance(value, str) or not value.strip() or value != value.strip()):
                 raise ValueError('model/effort must be nonempty literal IDs')
+        # kiro accepts --effort at spawn, but acpx only reaches it through `set`, which
+        # spawns the stale kiro-cli-chat helper. Reject rather than silently drop it.
         if effort is not None:
             raise ValueError('effort is currently supported only for AGY')
 
@@ -59,6 +61,10 @@ class AcpxBackend:
             # back to spawning bare `agy`, which opens the TUI and never answers. Hand it
             # the ACP server subcommand instead — same shape as the omp entry above.
             return ['agy', 'acp', '--disable-telemetry', '--dangerously-skip-permissions']
+        if _native_skip(task) and task['agent'] == 'kiro':
+            # acpx ships `kiro-cli-chat`, which kiro-cli 3.x no longer installs. Keep this
+            # in step with ~/.acpx/config.json, the copy macOS actually reads.
+            return ['kiro-cli', 'acp']
         return None
 
     def agent_args(self, task):
@@ -164,6 +170,10 @@ class AcpxBackend:
         if not selected:
             return {}
         for key in selected:
+            if key == 'model' and task.get('agent') == 'kiro':
+                # acpx binds --model when it creates the session; `set` spawns the stale
+                # kiro-cli-chat helper, so re-applying an already-correct model fails.
+                continue
             if self.control(task, key, timeout=60).returncode:
                 raise RuntimeError('Explicit '+key+' selection failed; no fallback or prompt submitted')
         result = self.control(task, 'show')
@@ -187,6 +197,12 @@ class AcpxBackend:
         if task.get('timeout') is not None:
             options['timeoutMs'] = task['timeout'] * 1000
         options['permissionMode'] = self.permission_mode(task)
+        # acpx's SDK registry ignores ~/.acpx/config.json, which is how the CLI path finds
+        # kiro's real binary. Hand the prompt transport the launch argv so its turn does
+        # not fall back to the missing kiro-cli-chat helper.
+        if task['agent'] == 'kiro':
+            options['agent'] = 'kiro'
+            options['agentArgv'] = ['kiro-cli', 'acp']
         agent_env = self.agent_env(task)
         if agent_env:
             options['agentEnv'] = agent_env
