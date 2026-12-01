@@ -29,11 +29,16 @@ _AGY_ALIASES = {
     'oc': 'gemini-pro-orchestrator',
     'oa': 'gemini-pro-orchestrator-argon',
     '4c': 'gemini-4-carbon',
-    '4a': 'gemini-4-argon',
+    # AGY no longer advertises a `gemini-4-argon`; argon survives only as the
+    # orchestrator tier. Keeping the old name here makes `g4a` fail at session
+    # creation with "did not advertise that model", so point it at the model that
+    # actually exists under the same variant name.
+    '4a': 'gemini-pro-orchestrator-argon',
     '4h': 'gemini-4-hydrogen',
     'on': 'gemini-pro-orchestrator-neon',
     '4n': 'gemini-4-neon',
-    **{'g4' + k: 'gemini-4-' + v for k, v in zip('cahn', ('carbon', 'argon', 'hydrogen', 'neon'))},
+    **{'g4' + k: v for k, v in zip('cahn', ('gemini-4-carbon', 'gemini-pro-orchestrator-argon',
+                                            'gemini-4-hydrogen', 'gemini-4-neon'))},
 }
 _AGY_BAD_SHORTHAND_RE = re.compile(
     r'(?:o[can]|g?4[cahn])[st]*(?:[ ,_:/+\-]*(?:o[can]|g?4[cahn])[st]*)*(?: +[st]+)?(?:-(?:low|medium|high|xhigh))?',

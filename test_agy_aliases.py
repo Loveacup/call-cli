@@ -24,11 +24,11 @@ ALIAS_BASE_MAP = (
     ('oa', 'gemini-pro-orchestrator-argon'),
     ('on', 'gemini-pro-orchestrator-neon'),
     ('4c', 'gemini-4-carbon'),
-    ('4a', 'gemini-4-argon'),
+    ('4a', 'gemini-pro-orchestrator-argon'),
     ('4h', 'gemini-4-hydrogen'),
     ('4n', 'gemini-4-neon'),
     ('g4c', 'gemini-4-carbon'),
-    ('g4a', 'gemini-4-argon'),
+    ('g4a', 'gemini-pro-orchestrator-argon'),
     ('g4h', 'gemini-4-hydrogen'),
     ('g4n', 'gemini-4-neon'),
 )
@@ -135,7 +135,7 @@ class AgyAliasTests(unittest.TestCase):
             ('g4nt', 'high', 'gemini-4-neon', 'native', 'teamwork'),
             ('4n', 'low', 'gemini-4-neon', 'off', None),
             ('g4cs', 'medium', 'gemini-4-carbon', 'native', 'swarm'),
-            ('g4at', 'low', 'gemini-4-argon', 'native', 'teamwork'),
+            ('g4at', 'low', 'gemini-pro-orchestrator-argon', 'native', 'teamwork'),
             ('g4hs', 'xhigh', 'gemini-4-hydrogen', 'native', 'swarm'),
         )
         for shorthand, effort, exp_model, exp_swarm, exp_mode in effort_cases:
@@ -304,9 +304,9 @@ class AgyAliasTests(unittest.TestCase):
             ('g4c', None, 'gemini-4-carbon', 'off', None),
             ('g4cs', 'medium', 'gemini-4-carbon', 'native', 'swarm'),
             ('g4ct', None, 'gemini-4-carbon', 'native', 'teamwork'),
-            ('g4a', None, 'gemini-4-argon', 'off', None),
-            ('g4as', 'low', 'gemini-4-argon', 'native', 'swarm'),
-            ('g4at', None, 'gemini-4-argon', 'native', 'teamwork'),
+            ('g4a', None, 'gemini-pro-orchestrator-argon', 'off', None),
+            ('g4as', 'low', 'gemini-pro-orchestrator-argon', 'native', 'swarm'),
+            ('g4at', None, 'gemini-pro-orchestrator-argon', 'native', 'teamwork'),
             ('g4h', None, 'gemini-4-hydrogen', 'off', None),
             ('g4hs', 'xhigh', 'gemini-4-hydrogen', 'native', 'swarm'),
             ('g4ht', None, 'gemini-4-hydrogen', 'native', 'teamwork'),
@@ -525,10 +525,12 @@ class AgyAliasTests(unittest.TestCase):
             unadv_family_owner.select(orig_cat['initial'])
         r_mock.assert_not_called()
 
-        # 5) g4cs/g4as/g4hs match 4cs/4as/4hs against advertised family/effort catalog
+        # 5) g4cs/g4hs match 4cs/4hs against advertised family/effort catalog.
+        # argon is absent here on purpose: AGY no longer advertises any gemini-4-argon,
+        # and the orchestrator-argon model it resolves to has no effort tiers, so the
+        # g4as+effort case below asserts refusal instead of a match.
         for g4_short, effort, expected_exact in (
             ('g4cs', 'low', 'gemini-4-carbon-low'),
-            ('g4as', 'medium', 'gemini-4-argon-medium'),
             ('g4hs', 'low', 'gemini-4-hydrogen-low'),
         ):
             with self.subTest(g4_short=g4_short, effort=effort):

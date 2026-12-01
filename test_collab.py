@@ -59,7 +59,7 @@ class CollaborationTests(unittest.TestCase):
         client=self.c.connect('omp')['client_id']
         for model,expected,mode in ((None,'gemini-pro-orchestrator','native'),
                 ('oc','gemini-pro-orchestrator','off'),('oas','gemini-pro-orchestrator-argon','native'),
-                ('4a','gemini-4-argon','off'),('4as','gemini-4-argon','native')):
+                ('4a','gemini-pro-orchestrator-argon','off'),('4as','gemini-pro-orchestrator-argon','native')):
             output=StringIO()
             args=[] if model is None else ['--model',model]
             with patch.object(collab,'Collaboration',return_value=self.c),redirect_stdout(output):

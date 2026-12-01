@@ -1952,7 +1952,7 @@ for line in sys.stdin:
 '''
         positive_cases = [
             ('ocs', None, 'gemini-pro-orchestrator', None),
-            ('4as', 'low', 'gemini-4-argon-low', 'low'),
+            ('4cs', 'low', 'gemini-4-carbon-low', 'low'),
         ]
         for start_model, start_effort, expected_model, expected_effort in positive_cases:
             with self.subTest(case='positive', model=start_model, effort=start_effort), tempfile.TemporaryDirectory() as directory:
@@ -2009,7 +2009,7 @@ for line in sys.stdin:
         negative_cases = [
             ('stale_model_readback', 'ocs', None, True),
             ('residual_effort_on_standalone', 'ocs', None, True),
-            ('stale_effort_readback', '4as', 'low', True),
+            ('stale_effort_readback', '4cs', 'low', True),
             ('mismatched_models_block', 'ocs', None, True),
             ('unadvertised_on_resume', 'ocs', None, False),
         ]

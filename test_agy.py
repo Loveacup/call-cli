@@ -130,7 +130,7 @@ class AgyTests(unittest.TestCase):
                    ('oc','gemini-pro-orchestrator','off'),('ocs','gemini-pro-orchestrator','native'),
                    ('oa','gemini-pro-orchestrator-argon','off'),('oas','gemini-pro-orchestrator-argon','native'),
                    ('4c','gemini-4-carbon','off'),('4cs','gemini-4-carbon','native'),
-                   ('4a','gemini-4-argon','off'),('4as','gemini-4-argon','native'),
+                   ('4a','gemini-pro-orchestrator-argon','off'),('4as','gemini-pro-orchestrator-argon','native'),
                    ('4h','gemini-4-hydrogen','off'),('4hs','gemini-4-hydrogen','native'))
             for shorthand,model,mode in cases:
                 with self.subTest(shorthand=shorthand):
@@ -159,7 +159,7 @@ class AgyTests(unittest.TestCase):
             client=c.connect('omp')['client_id']
             for fields,expected in [({'model':'oct'},'gemini-pro-orchestrator'),
                     ({'model':'oat'},'gemini-pro-orchestrator-argon'),
-                    ({'model':'4ct'},'gemini-4-carbon'),({'model':'4at'},'gemini-4-argon'),
+                    ({'model':'4ct'},'gemini-4-carbon'),({'model':'4at'},'gemini-pro-orchestrator-argon'),
                     ({'model':'4ht'},'gemini-4-hydrogen'),
                     ({'agy_mode':'teamwork'},'gemini-pro-orchestrator')]:
                 task=c.start(client,agent='agy',cwd=root,prompt='native task',**fields)
@@ -189,8 +189,8 @@ class AgyTests(unittest.TestCase):
     def test_shorthand_matching_options_and_exact_ids_keep_their_contracts(self):
         from backends import prepare_start
         for model,mode,expected in (('oc','off','gemini-pro-orchestrator'),
-                ('ocs','native','gemini-pro-orchestrator'),('4a','off','gemini-4-argon'),
-                ('4as','native','gemini-4-argon')):
+                ('ocs','native','gemini-pro-orchestrator'),('4a','off','gemini-pro-orchestrator-argon'),
+                ('4as','native','gemini-pro-orchestrator-argon')):
             fields=prepare_start('agy',model,agy_swarm=mode)
             self.assertEqual((fields['model'],fields['agy_swarm']),(expected,mode))
         for exact,mode in (('gemini-pro-orchestrator','native'),('gemini-pro-orchestrator-argon','off'),

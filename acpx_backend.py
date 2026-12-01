@@ -54,6 +54,11 @@ class AcpxBackend:
     def agent_argv(self, task):
         if _native_skip(task) and task['agent'] == 'omp':
             return ['omp', 'acp', '--auto-approve', '--allow-home']
+        if _native_skip(task) and task['agent'] == 'agy':
+            # acpx looks for a helper binary this AGY build no longer ships, then falls
+            # back to spawning bare `agy`, which opens the TUI and never answers. Hand it
+            # the ACP server subcommand instead — same shape as the omp entry above.
+            return ['agy', 'acp', '--disable-telemetry', '--dangerously-skip-permissions']
         return None
 
     def agent_args(self, task):
