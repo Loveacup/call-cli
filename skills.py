@@ -112,7 +112,11 @@ def target_request(task, request):
     result = subprocess.run(command(task['device'], task.get('shell', 'posix'), ['node', '-e', bootstrap]),
                             input=json.dumps(payload).encode(), capture_output=True, timeout=60)
     if result.returncode:
-        raise RuntimeError('Skill target staging failed; no prompt submitted')
+        # Keep the child's own words: staging fails for reasons only it can name, and a
+        # bare "staging failed" sends the reader looking in the wrong place.
+        detail = result.stderr.decode('utf-8', 'replace').strip().splitlines()[-1:] or ['']
+        raise RuntimeError('Skill target staging failed (exit %d); no prompt submitted: %s'
+                           % (result.returncode, detail[0][:300]))
     return json.loads(result.stdout)
 
 

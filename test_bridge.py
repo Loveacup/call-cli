@@ -453,6 +453,28 @@ class StoreTests(unittest.TestCase):
         state=self.store.get(t['id']);self.assertEqual(state['turn'],2)
         self.assertEqual(state['state'],'queued');self.assertEqual(state['questions'],[])
 
+    def test_consecutive_quiet_notices_only_publish_for_new_elapsed_bucket_or_text(self):
+        task = self.store.create(self.a, 'local', 'omp', '/one', 'inspect', False)
+        tid = task['id']
+        self.store.update(tid, state='running')
+        text = 'Coordinator review requested: native work pending'
+        for seq, elapsed, body in [(1, 600, text), (2, 600, text), (3, 601, text),
+                                   (4, 1200, text), (5, 1201, text + ' (changed)')]:
+            self.store.event(tid, str(seq), 'stage', body, turn=1,
+                             quiet_notice=True, notice_kind='quiet', elapsed=elapsed)
+        self.assertEqual([(e['elapsed'], e['text']) for e in self.store.events(tid, self.a)],
+                         [(600, text), (1200, text), (1201, text + ' (changed)')])
+        self.store.event(tid, 'progress', 'stage', 'New progress', turn=1)
+        self.store.event(tid, '6', 'stage', text + ' (changed)', turn=1,
+                         quiet_notice=True, notice_kind='quiet', elapsed=1201)
+        self.assertEqual(self.store.events(tid, self.a)[-1]['token'], '6')
+        self.store.finish_turn(tid, 1, 'completed', 0, 'end_turn')
+        self.store.reply(tid, self.a, prompt='next')
+        self.store.update(tid, state='running')
+        self.store.event(tid, '7', 'stage', text + ' (changed)', turn=2,
+                         quiet_notice=True, notice_kind='quiet', elapsed=1201)
+        self.assertEqual(self.store.events(tid, self.a)[-1]['token'], '7')
+
     def test_duplicate_events_do_not_duplicate_questions(self):
         task = self.store.create(self.a, 'local', 'omp', '/one', 'inspect', False)
         first = self.store.event(task['id'], '1:q:1', 'question', 'Which format?')

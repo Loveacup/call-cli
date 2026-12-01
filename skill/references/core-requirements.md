@@ -117,6 +117,8 @@ Native local exact-record close/reconcile reuses the P2 durable fence. Recovery 
 
 普通 close/reconcile 的原有权限与证明门槛不变：unknown 默认仅 probe，缺 exact record、远端或证明不足仍 HOLD；不得重放不确定的外部 close 或业务。Hermes 的 ended-controller 业务续办仍独立受原身份及路由规则约束，不因资源释放获得控制权。
 
+Standalone `collab.py` uses a private coordinator DB. New `connect` handles have independent audit session IDs but use the same declared principal for the same coordinator hostname and effective OS user (`CALL_CLI_PRINCIPAL` overrides the key for tests). A new handle with that principal and the same declared runtime may inspect an inactive settled or HOLD task; it cannot take over a live runner or an unclaimed/active turn. Explicit cross-controller continuation uses the observed turn and stable command ID and atomically advances `control_epoch`. Legacy UUID-only handles retain exact-session access; a principal is not inferred retroactively. Hermes route keys still require verified host metadata for cross-session access.
+
 ### 写占用恢复合同
 
 未启动队列与运行资源分开：受信 Hermes 入口显式 `release_only`（`abandon: true` + 实读轮次）可定点取消从未认领的本地只读 standalone 首轮。必须无进程、会话、执行事件或待执行命令；取消与启动认领由同一事务锁串行。成功保留原归属，登记 `cancelled` / `released` 与 `unlaunched-queue-retirement`，不启动、关闭或接管执行端，仅返回脱敏回执。不开放给 standalone 或 OMP 调用者，不放宽任何活跃 writer 的释放门槛。
@@ -126,6 +128,8 @@ Native local exact-record close/reconcile reuses the P2 durable fence. Recovery 
 当前真实授权调用者可针对精确旧任务显式 `release_only`，不伪造身份、不转移 owner/controller、不派发业务：同 profile 的当前 Hermes 宿主可跨旧 route/session 或本地 standalone/OMP 来源释放；设备本地 CLI capability 或真实 OMP 宿主 capability 可释放旧任务。审计实际 actor，原始来源和 controller 不变。严格路径仅适用于已结算非 native、本地 exact record：持久 SQL fence 阻止迟到写入，至多一次外部 close，严格核验 closed-record/request/no-session；已有不确定尝试只 probe，失败保持 HOLD，不自动降级。**本版本源码；不自动释放既有任务锁**：恢复卡片与严格 `release_only` 共用同一非活跃与失终态结算判定——runner 仅在 `runner_pid` 缺失/整 `0` 或 `os.kill(pid, 0)` 抛出 `ProcessLookupError` 时判为非活跃（活跃/畸形/布尔/负数/`PermissionError` 或不可核验/复用 PID 仍 HOLD，死 PID 本身不证明后端已结算）；已结算 `unknown` 须同时满足 runner 非活跃及匹配 `turn`/`backend_request_id`/`launch_id` 的 `turn_settlement.protocol_settled=True`（畸形或未结算对象不回退旧推断），或本地非 native ACPX exact record 上 `turn_settlement is None` 且整 `exit_code == 0`、`stop_reason in {'end_turn', 'cancelled'}`、已存 `backend_request_id == '<task_id>:<turn>'`（不伪造缺失字段）。满足该共用判据且既有 probe-only fence 尚无 `close` 尝试时，严格 `release_only` 允许执行至多一次严格外部 `close` 并校验 `closed`/request/`no-session` 读回，回执保留 `business_state='unknown'`；后续重试仍仅 probe。
 
 native、无记录、远端或严格证明不可得／不确定时，未显式选择 abandonment 的 `release_only` 保持 HOLD 并给出明确指引，不自动退化为风险释放。只有调用者显式传入 `abandon: true`（CLI `--abandon`）接受风险才执行无证明的资源释放；receipt 标记 `operation: explicit-abandonment` 和可能仍活动风险，不声称 backend 已关闭。公开 receipt 区分 `resource_state`、`business_state`、`risk`、`operation`，明确不证明任意 detached descendants 全停；释放不是业务成功或安全工作区证明。SQL fence 不是操作系统沙箱。已释放重复返回 receipt；不自动重放业务或不确定 close。
+
+`waiting_reply` 也可显式放弃，但仅限 runner 非活跃且无待答问题；不带 `--abandon` 不开放该路径。仍保留原业务状态并写入释放 fence。对已声明 principal 的 standalone 任务，普通 CLI 的精确恢复须匹配该 principal，但可以使用不同的 runtime；既有可信宿主及 UUID-only 旧任务的恢复权限不变。
 
 严格路径使用与 local start/续轮及 close/reconcile 相同的已配置 `local_toolchain_bin` 子进程链；显式 abandonment 不调用 backend，不需要该链。配置的 Node/npm/ACPX 不齐时严格路径拒绝，不回退 bundled；未配置及远端默认不变。源码候选（本版本源码；不自动释放既有任务锁）不代表部署或真实宿主验收。
 

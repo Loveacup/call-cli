@@ -1,8 +1,7 @@
 """The identity a task belongs to.
 
-`Origin.key()` is the canonical identity string: two origins are the same principal
-exactly when their keys match. Everything that decides ownership compares keys, so
-this type is the single place that defines what an identity is.
+`Origin.key()` identifies an exact session, including its audit ID. Standalone
+sessions can also share a declared principal; authorization still checks liveness.
 """
 from __future__ import annotations
 
@@ -21,3 +20,10 @@ class Origin:
 
     def key(self):
         return json.dumps(dataclasses.asdict(self), sort_keys=True)
+
+    def _same_cli_principal(self, other):
+        return (self.profile == other.profile == 'standalone'
+                and bool(self.session_key)
+                and self.session_key != self.session_id and other.session_key != other.session_id
+                and (self.session_key, self.platform, self.chat_id, self.thread_id)
+                == (other.session_key, other.platform, other.chat_id, other.thread_id))

@@ -454,14 +454,115 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(self.c.status(client,task['id'])['state'],'unknown')
         self.assertEqual(self.controls, [])
 
+    def test_fresh_connection_can_inspect_and_explicitly_continue_settled_task(self):
+        import os
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'CALL_CLI_PRINCIPAL': 'fixture-owner'}):
+            owner = self.c.connect('omp')['client_id']
+            task = self.c.start(owner, prompt='first', cwd=self.tmp.name, write=True)
+            tid = task['id']
+            self.c.store.event(tid, 'q', 'question', 'Which format?')
+            fresh = collab.Collaboration(self.db, launch=self.c.launch)
+            client = fresh.connect('omp')['client_id']
+            self.assertEqual(fresh.status(client, tid)['state'], 'waiting_reply')
+            self.assertEqual([t['id'] for t in fresh.list(client)], [tid])
+            self.assertEqual(fresh.events(client, tid)[0]['token'], 'q')
+            self.assertNotIn(owner, json.dumps(fresh.status(client, tid)))
+            for intent in ({'expected_turn': 1}, {'command_id': 'reply'}):
+                with self.assertRaisesRegex(ValueError, 'expected_turn and command_id'):
+                    fresh.reply(client, tid, 'q', 'JSON', **intent)
+                with self.assertRaisesRegex(ValueError, 'expected_turn and command_id'):
+                    fresh.intervene(client, tid, 'new work', **intent)
+            continued = fresh.reply(client, tid, 'q', 'JSON', expected_turn=1, command_id='reply')
+            self.assertEqual((continued['turn'], continued['control_epoch']), (2, 2))
+            self.assertEqual(continued['origin'], task['origin'])
+            self.assertNotEqual(continued['controller']['session_id'], task['origin']['session_id'])
+            self.assertEqual(len(self.launches), 2)
+            with self.assertRaises(PermissionError):
+                self.c.cancel(owner, tid)
+
+    def test_fresh_connection_cannot_touch_or_abandon_live_runner(self):
+        import os
+        owner = self.c.connect('omp')['client_id']
+        tid = self.c.start(owner, prompt='first', cwd=self.tmp.name, write=True)['id']
+        self.c.store.update(tid, state='waiting_reply', runner_pid=os.getpid())
+        client = self.c.connect('omp')['client_id']
+        self.assertEqual(self.c.list(client), [])
+        for call in (lambda: self.c.status(client, tid),
+                     lambda: self.c.intervene(client, tid, 'new work', expected_turn=1, command_id='revise'),
+                     lambda: self.c.cancel(client, tid), lambda: self.c.close(client, tid)):
+            with self.assertRaises(PermissionError):
+                call()
+        with self.assertRaisesRegex(ValueError, 'Runner activity'):
+            self.c.release_only(client, tid, expected_turn=1, abandon=True)
+        with self.assertRaisesRegex(ValueError, 'Workspace is already owned'):
+            self.c.start(client, prompt='conflict', cwd=self.tmp.name, write=True)
+
+    def test_different_cli_principal_cannot_inspect_control_or_release(self):
+        import os
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'CALL_CLI_PRINCIPAL': 'one'}):
+            owner = self.c.connect('omp')['client_id']
+            tid = self.c.start(owner, prompt='first', cwd=self.tmp.name, write=True)['id']
+            self.c.store.update(tid, state='unknown', runner_pid=0)
+        with patch.dict(os.environ, {'CALL_CLI_PRINCIPAL': 'two'}):
+            client = self.c.connect('omp')['client_id']
+            self.assertEqual(self.c.list(client), [])
+            for call in (lambda: self.c.status(client, tid),
+                         lambda: self.c.status(owner, tid),
+                         lambda: self.c.cancel(client, tid),
+                         lambda: self.c.recovery_status(client, tid),
+                         lambda: self.c.release_only(client, tid, expected_turn=1, abandon=True)):
+                with self.assertRaises(PermissionError):
+                    call()
+        with patch.dict(os.environ, {'CALL_CLI_PRINCIPAL': 'one'}):
+            self.assertEqual(self.c.status(owner, tid)['state'], 'unknown')
+
+    def test_release_only_abandons_dead_waiting_writer_without_pending_question(self):
+        import subprocess
+        import sys
+        owner = self.c.connect('omp')['client_id']
+        tid = self.c.start(owner, prompt='first', cwd=self.tmp.name, write=True)['id']
+        with subprocess.Popen([sys.executable, '-B', '-c', 'pass']) as proc:
+            self.assertEqual(proc.wait(timeout=5), 0)
+        self.c.store.update(tid, state='waiting_reply', runner_pid=proc.pid)
+        client = self.c.connect('omp')['client_id']
+        with self.assertRaisesRegex(ValueError, 'unknown/HOLD'):
+            self.c.release_only(client, tid, expected_turn=1)
+        args = [sys.executable, '-B', str(Path(collab.__file__)), '--db', str(self.db),
+                '--client', client, 'release_only', '--task', tid, '--expected-turn', '1', '--abandon']
+        result = subprocess.run(args, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        receipt = json.loads(result.stdout)['close_receipt']
+        self.assertEqual((receipt['operation'], receipt['resource_state'], receipt['business_state']),
+                         ('explicit-abandonment', 'released', 'waiting_reply'))
+        self.c.start(client, prompt='new writer', cwd=self.tmp.name, write=True)
+
+    def test_release_only_refuses_waiting_task_with_answerable_question(self):
+        owner = self.c.connect('omp')['client_id']
+        tid = self.c.start(owner, prompt='first', cwd=self.tmp.name)['id']
+        self.c.store.event(tid, 'q', 'question', 'Which format?')
+        client = self.c.connect('omp')['client_id']
+        with self.assertRaisesRegex(ValueError, 'Pending question'):
+            self.c.release_only(client, tid, expected_turn=1, abandon=True)
+        self.assertEqual(self.c.status(owner, tid)['questions'], ['q'])
+
     def test_connect_persists_declared_identity_in_same_database(self):
-        a = self.c.connect('omp')
-        b = self.c.connect('codex')
+        import os
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'CALL_CLI_PRINCIPAL': 'fixture-owner'}):
+            a = self.c.connect('omp')
+            b = self.c.connect('codex')
+            restored = collab.Collaboration(self.db).origin(a['client_id'])
+            other = self.c.origin(b['client_id'])
         self.assertNotEqual(a['client_id'], b['client_id'])
         self.assertEqual(a['declared_runtime'], 'omp')
-        restored = collab.Collaboration(self.db).origin(a['client_id'])
-        self.assertEqual((restored.profile, restored.session_id, restored.session_key, restored.platform),
-                         ('standalone', a['client_id'], a['client_id'], 'omp'))
+        self.assertEqual((restored.profile, restored.session_key, restored.platform),
+                         ('standalone', 'fixture-owner', 'omp'))
+        self.assertEqual(other.session_key, restored.session_key)
+        self.assertNotEqual(other.session_id, restored.session_id)
+        self.assertNotEqual(restored.session_id, a['client_id'])
+        with self.assertRaises(PermissionError): self.c.origin(restored.session_id)
         with self.c.store.connect() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM clients').fetchone()[0], 2)
         with self.assertRaises(ValueError): self.c.connect('unsupported-runtime')

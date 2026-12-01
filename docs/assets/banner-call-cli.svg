@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="Call CLI: one task store that every CLI coding agent you already run reports into, with each task visible as queued, running, or settled.">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1117"/>
+      <stop offset="0.55" stop-color="#111823"/>
+      <stop offset="1" stop-color="#0d1117"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#3fb950"/>
+      <stop offset="1" stop-color="#58a6ff"/>
+    </linearGradient>
+    <filter id="soft" x="-20%" y="-40%" width="140%" height="180%">
+      <feGaussianBlur stdDeviation="14" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="340" fill="url(#bg)"/>
+  <g opacity="0.28" stroke="#30363d" stroke-width="1">
+    <path d="M0 85h1200M0 170h1200M0 255h1200"/>
+    <path d="M300 0v340M600 0v340M900 0v340"/>
+  </g>
+
+  <!-- left: name -->
+  <text x="72" y="126" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+        font-size="60" font-weight="700" fill="#f0f6fc" letter-spacing="-1.5">Call CLI</text>
+  <rect x="72" y="146" width="150" height="4" rx="2" fill="url(#accent)"/>
+  <text x="72" y="196" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+        font-size="21" fill="#8b949e">One task store for every</text>
+  <text x="72" y="226" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+        font-size="21" fill="#8b949e">CLI agent you already run.</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" fill="#6e7681">
+    <text x="72" y="286">omp</text>
+    <text x="118" y="286" fill="#30363d">/</text>
+    <text x="134" y="286">codex</text>
+    <text x="204" y="286" fill="#30363d">/</text>
+    <text x="220" y="286">pi</text>
+    <text x="250" y="286" fill="#30363d">/</text>
+    <text x="266" y="286">agy</text>
+  </g>
+
+  <!-- middle: agents feeding one store -->
+  <g>
+    <g stroke="#2ea043" stroke-width="2" fill="none" opacity="0.85">
+      <path d="M540 78 C 600 78, 600 150, 648 150"/>
+      <path d="M540 128 C 592 128, 604 148, 648 152"/>
+      <path d="M540 178 C 592 178, 604 158, 648 156"/>
+      <path d="M540 228 C 600 228, 600 162, 648 158"/>
+    </g>
+    <g fill="#161b22" stroke="#3fb950" stroke-width="1.6">
+      <rect x="470" y="60" width="70" height="36" rx="8"/>
+      <rect x="470" y="110" width="70" height="36" rx="8"/>
+      <rect x="470" y="160" width="70" height="36" rx="8"/>
+      <rect x="470" y="210" width="70" height="36" rx="8"/>
+    </g>
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" fill="#c9d1d9" text-anchor="middle">
+      <text x="505" y="84">omp</text>
+      <text x="505" y="134">codex</text>
+      <text x="505" y="184">pi</text>
+      <text x="505" y="234">agy</text>
+    </g>
+
+    <!-- the store -->
+    <rect x="648" y="112" width="176" height="88" rx="14" fill="#161b22" stroke="url(#accent)" stroke-width="2.4" filter="url(#soft)"/>
+    <text x="736" y="146" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+          font-size="17" font-weight="600" fill="#f0f6fc" text-anchor="middle">task store</text>
+    <text x="736" y="170" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="13" fill="#8b949e" text-anchor="middle">local sqlite</text>
+    <text x="736" y="188" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="12" fill="#6e7681" text-anchor="middle">one owner per task</text>
+  </g>
+
+  <!-- right: lifecycle -->
+  <g>
+    <path d="M852 156 H 892" stroke="#30363d" stroke-width="2"/>
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14">
+      <rect x="900" y="62" width="92" height="30" rx="15" fill="#1f2a3a" stroke="#58a6ff" stroke-width="1.4"/>
+      <text x="946" y="82" fill="#79c0ff" text-anchor="middle">queued</text>
+
+      <path d="M946 96 V 110" stroke="#30363d" stroke-width="1.6"/>
+      <path d="M942 107 L946 113 L950 107" fill="none" stroke="#30363d" stroke-width="1.6"/>
+
+      <rect x="900" y="118" width="92" height="30" rx="15" fill="#1f2a3a" stroke="#d29922" stroke-width="1.4"/>
+      <text x="946" y="138" fill="#e3b341" text-anchor="middle">running</text>
+
+      <path d="M946 152 V 166" stroke="#30363d" stroke-width="1.6"/>
+      <path d="M942 163 L946 169 L950 163" fill="none" stroke="#30363d" stroke-width="1.6"/>
+
+      <rect x="900" y="174" width="92" height="30" rx="15" fill="#1f2a3a" stroke="#3fb950" stroke-width="1.4"/>
+      <text x="946" y="194" fill="#56d364" text-anchor="middle">settled</text>
+    </g>
+    <text x="900" y="238" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+          font-size="13" fill="#6e7681">watch it land instead</text>
+    <text x="900" y="258" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+          font-size="13" fill="#6e7681">of guessing what ran</text>
+  </g>
+</svg>

@@ -188,6 +188,15 @@ class EndedOwnerTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.action('status', task)
 
+    def test_runtime_label_does_not_override_legacy_sid_route_proof(self):
+        self.env = {'HERMES_SESSION_ID': 'old', 'HERMES_SESSION_PLATFORM': 'omp'}
+        task = self.start()
+        self.end_owner()
+        self.assertEqual(self.action('status', task)['task']['id'], task['id'])
+        self.env['HERMES_SESSION_PLATFORM'] = 'pi'
+        with self.assertRaises(PermissionError):
+            self.action('status', task)
+
     def test_old_and_current_owner_compete_for_only_one_settled_successor(self):
         from concurrent.futures import ThreadPoolExecutor
         task = self.start(write=True)
