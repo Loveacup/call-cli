@@ -275,11 +275,13 @@ class AgyTests(unittest.TestCase):
             with patch('acpx_backend.subprocess.run') as run:
                 control(omp_task, 'new')
                 args = run.call_args.args[0]
-                self.assertEqual(args[args.index('--agent')+1], 'omp acp --auto-approve --allow-home')
+                # acpx binds sessions to an agent subcommand; --agent would be ignored for it
+                self.assertIn('omp', args)
+                self.assertNotIn('--agent', args)
                 self.assertIn('--approve-all', args)
                 self.assertEqual(args[args.index('--non-interactive-permissions')+1], 'deny')
             win_omp = dict(omp_task, device='winbox', shell='powershell', cwd='C:/work')
-            self.assertEqual(backend_for('omp').agent_args(win_omp), ['--agent', 'omp acp --auto-approve --allow-home'])
+            self.assertEqual(backend_for('omp').agent_args(win_omp), ['omp'])
             self.assertEqual(backend_for('omp').agent_argv(win_omp), ['omp', 'acp', '--auto-approve', '--allow-home'])
             with patch('acpx_backend.subprocess.run') as run:
                 import base64

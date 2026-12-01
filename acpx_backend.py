@@ -62,10 +62,10 @@ class AcpxBackend:
         return None
 
     def agent_args(self, task):
-        argv = self.agent_argv(task)
-        if argv is not None:
-            return ['--agent', ' '.join(argv)]
-        return [task['agent']]
+        # acpx binds `sessions` to an agent named by a subcommand; --agent only applies to a
+        # bare prompt, so passing it here silently ran sessions under the default (omp).
+        # acpx knows this agent as `antigravity`, not `agy`.
+        return ['antigravity'] if task['agent'] == 'agy' else [task['agent']]
 
     def permission_mode(self, task):
         if _native_skip(task):
