@@ -15,7 +15,7 @@ except ImportError:
     from backends import AGY_MODES
     from events import SESSION_UPDATE_KINDS, TOOL_KINDS, TOOL_STATUSES
 
-_ALLOWED_AGENTS = frozenset({'omp', 'codex', 'pi', 'agy'})
+_ALLOWED_AGENTS = frozenset({'omp', 'codex', 'pi', 'agy', 'kiro'})
 _ALLOWED_BUSINESS_STATES = frozenset({
     'queued', 'running', 'waiting_reply', 'cancelling',
     'cancelled', 'completed', 'closing', 'closed', 'unknown',

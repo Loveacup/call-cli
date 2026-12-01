@@ -87,7 +87,7 @@ def run_task(db_path, task_id, *, turn=None, launch_id=None, epoch=None):
     try:
         result = backend_for(task['agent'], task.get('backend')).run(store, task, emit)
         text = None
-        if task['agent'] in {'agy','omp'} and result.state == 'unknown':
+        if task['agent'] in {'agy','omp','kiro'} and result.state == 'unknown':
             text = (task['agent'].upper()+' task '+task_id+' turn '+str(turn)+' needs initiator attention: '
                     +(result.note or 'Prompt exited '+str(result.exit_code)))
         settled = store.finish_turn(task_id, turn, result.state, result.exit_code, result.stop_reason,

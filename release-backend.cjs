@@ -37,10 +37,12 @@ async function getStatus(runtime, handle, context) {
 const AGENT_SCOPES = {
   omp: ['omp', 'omp acp --auto-approve --allow-home'],
   agy: ['agy', 'agy acp', 'agy acp --dangerously-skip-permissions'],
+  kiro: ['kiro-cli acp'],
 };
 const AGENT_DEFAULT_ARGVS = {
   omp: ['omp', 'acp', '--auto-approve', '--allow-home'],
   agy: ['agy', 'acp', '--dangerously-skip-permissions'],
+  kiro: ['kiro-cli', 'acp'],
 };
 async function findTargetSession(runtime, target, candidates) {
   const scopes = candidates ?? AGENT_SCOPES[target.agent] ?? [target.agent];

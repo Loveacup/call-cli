@@ -250,7 +250,7 @@ export default function register(pi) {
   const adapter = createAdapter(pi);
   const z = pi.zod;
   pi.registerTool({name: 'call_cli_omp', label: 'Call CLI', description: 'Coordinate an exact task from this OMP host session. Host identity is injected, never model supplied. Events return as queued follow-ups; not steer.',
-    parameters: z.object({action: z.enum([...actions]), task_id: z.string().optional(), agent: z.enum(['omp', 'codex', 'pi', 'agy']).optional(),
+    parameters: z.object({action: z.enum([...actions]), task_id: z.string().optional(), agent: z.enum(['omp', 'codex', 'pi', 'agy', 'kiro']).optional(),
       abandon: z.boolean().optional().describe('release_only only: accept possible active native/detached work and release ownership without stop proof'),
       device: z.string().optional(), cwd: z.string().optional(), prompt: z.string().optional(), write: z.boolean().optional(), resource: z.string().optional(),
       clear_timeout: z.boolean().optional().describe('reply/intervene only: clear an inherited execution limit on the next settled continuation; queued clearing is refused'),

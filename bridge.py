@@ -1291,7 +1291,7 @@ class Store:
         event['recovery'] = recovery_card(task, self.path)
         if task.get('intervention', {}).get('status') == 'pending':
             event['next_action'] = 'Retry intervene with the same command_id (Hermes/OMP/CLI) or call wait (CLI/OMP) to resume the authorized intervention'
-        if state == 'unknown' and task['agent'] in {'agy','omp'}:
+        if state == 'unknown' and task['agent'] in {'agy','omp','kiro'}:
             event.update(attention_required=True, notification_scope='originating-session',
                          next_action=task['agent'].upper()+' outcome unknown. Do not replay automatically. '+event['recovery']['next_action'],
                          delivery='event-generated; host receipt and consumption unverified')
