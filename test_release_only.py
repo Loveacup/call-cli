@@ -356,5 +356,125 @@ class ReleaseOnlyTests(unittest.TestCase):
                 self.assertEqual(self.store.get(task['id'])['state'], 'unknown')
                 self.action('release_only', task, expected_turn=1, abandon=True)
 
+    def test_abandon_archives_unknown_across_profiles_and_is_idempotent(self):
+        import contextlib
+        import io
+        import json
+        import subprocess
+        import sys
+        import collab
+
+        with subprocess.Popen([sys.executable, '-B', '-c', 'pass']) as proc:
+            self.assertEqual(proc.wait(timeout=5), 0)
+
+        # 1) Active/dead unknown task + CLI cross-profile --abandon -> state='closed', receipt.business_state='unknown'.
+        task = self.start(write=True)
+        self.store.update(task['id'], state='unknown', runner_pid=proc.pid, prompt='PRIVATE_PROMPT')
+        facade = collab.Collaboration(db=self.store.path, launch=lambda t: None)
+        cli_client = facade.connect('omp')['client_id']
+
+        cli_outputs = []
+        for _ in range(2):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = collab.main([
+                    '--db', str(self.store.path), '--client', cli_client,
+                    'release_only', '--task', task['id'], '--expected-turn', '1', '--abandon',
+                ])
+            self.assertEqual(rc, 0, out.getvalue())
+            cli_outputs.append(json.loads(out.getvalue()))
+
+        first, second = cli_outputs
+        self.assertEqual(first['state'], 'closed')
+        self.assertEqual(first['resource_state'], 'released')
+        self.assertEqual(first['close_receipt']['state'], 'released')
+        self.assertEqual(first['close_receipt']['operation'], 'explicit-abandonment')
+        self.assertEqual(first['close_receipt']['business_state'], 'unknown')
+        self.assertEqual(first['close_receipt'], second['close_receipt'])
+        self.assertEqual(second['state'], 'closed')
+        stored = self.store.get(task['id'])
+        self.assertEqual(stored['state'], 'closed')
+        self.assertEqual(stored['prompt'], '')
+        self.assertEqual(stored['runner_pid'], 0)
+        rr = facade.recovery_status(cli_client, task['id'])['resource_recovery']
+        self.assertEqual(rr['business_state'], 'unknown')
+        self.assertEqual(rr['resource_state'], 'released')
+        # Subsequent write on same cwd is unblocked.
+        self.assertEqual(facade.start(cli_client, agent='omp', cwd=str(self.root), prompt='unblocked', write=True)['state'], 'queued')
+
+        # 2) Already-released unknown tasks (legacy explicit-abandonment + turn_fences, and preprompt-failure)
+        #    are archived to state='closed' only when abandon=True, and remain idempotent thereafter.
+        release_fence = importlib.import_module('callcli_plugin.release_fence')
+        legacy = self.start(write=False)
+        self.store.update(legacy['id'], state='running', runner_pid=proc.pid)
+        self.action('settle_lost_runner', legacy, expected_turn=1)
+        legacy_snap = self.store.get(legacy['id'])
+        legacy_snap.update(resource_state='released', release_epoch=1)
+        legacy_receipt = {
+            'state': 'released', 'phase': 'resource-only', 'operation': 'explicit-abandonment',
+            'source': 'explicit-abandonment', 'task': legacy['id'], 'turn': 1,
+            'business_state': 'unknown', 'resource_state': 'released',
+        }
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            release_fence.ReleaseFence.install(db)
+            raw_legacy = json.dumps(legacy_snap)
+            db.execute('INSERT INTO release_fences VALUES (?,?,?,?)',
+                       (legacy['id'], 1, raw_legacy, release_fence.canonical(legacy_receipt)))
+            db.execute('UPDATE tasks SET data=? WHERE id=?', (raw_legacy, legacy['id']))
+
+        self.assertEqual(facade.release_only(cli_client, legacy['id'], expected_turn=1, abandon=False)['state'], 'unknown')
+        archived_legacy = facade.release_only(cli_client, legacy['id'], expected_turn=1, abandon=True)
+        self.assertEqual(archived_legacy['state'], 'closed')
+        self.assertEqual(archived_legacy['close_receipt'], {
+            'state': 'released', 'phase': 'resource-only', 'operation': 'explicit-abandonment',
+            'resource_state': 'released', 'business_state': 'unknown',
+        })
+        self.assertEqual(facade.release_only(cli_client, legacy['id'], expected_turn=1, abandon=True)['close_receipt'],
+                         archived_legacy['close_receipt'])
+        self.assertEqual(self.store.get(legacy['id'])['state'], 'closed')
+
+        preprompt = self.start(write=False)
+        self.store.update(preprompt['id'], state='running', launch_id='l-pre', native_session_id='ns-pre',
+                          native_prompt_submitted=False, native_owner_exit={'returncode': 1})
+        token = self.store.native_cleanup_owner(preprompt['id'], 1, 'l-pre', 1)
+        self.store.native_cleanup_commit(preprompt['id'], 1, 'l-pre', 1, token, {
+            'kind': 'fresh-no-prompt', 'task': preprompt['id'], 'turn': 1,
+            'launch_id': 'l-pre', 'epoch': 1, 'session_id': 'ns-pre',
+            'fresh': True, 'baseline_empty': True, 'no_prompt': True, 'session_unloaded': True,
+        })
+        self.assertTrue(self.store.finish_turn(preprompt['id'], 1, 'unknown', 1, 'end_turn'))
+        self.assertEqual(self.store.get(preprompt['id'])['state'], 'unknown')
+        self.assertEqual(self.store.get(preprompt['id'])['resource_state'], 'released')
+
+        archived_pre = facade.release_only(cli_client, preprompt['id'], expected_turn=1, abandon=True)
+        self.assertEqual(archived_pre['state'], 'closed')
+        self.assertEqual(archived_pre['close_receipt']['operation'], 'preprompt-failure')
+        self.assertEqual(archived_pre['close_receipt']['business_state'], 'unknown')
+        self.assertEqual(facade.release_only(cli_client, preprompt['id'], expected_turn=1, abandon=True)['close_receipt'],
+                         archived_pre['close_receipt'])
+
+        # 3) running and waiting_reply tasks remain unaffected by unknown->closed archival.
+        running = self.start(write=False)
+        self.store.update(running['id'], state='running', runner_pid=proc.pid)
+        with self.assertRaises(ValueError):
+            facade.release_only(cli_client, running['id'], expected_turn=1, abandon=True)
+        self.assertEqual(self.store.get(running['id'])['state'], 'running')
+
+        waiting_with_q = self.start(write=False)
+        self.store.event(waiting_with_q['id'], 'q1', 'question', 'Need choice?')
+        with self.assertRaises(ValueError):
+            facade.release_only(cli_client, waiting_with_q['id'], expected_turn=1, abandon=True)
+        self.assertEqual(self.store.get(waiting_with_q['id'])['state'], 'waiting_reply')
+
+        waiting_no_q = self.start(write=False)
+        self.store.update(waiting_no_q['id'], state='waiting_reply', runner_pid=proc.pid)
+        waiting_rel = facade.release_only(cli_client, waiting_no_q['id'], expected_turn=1, abandon=True)
+        self.assertEqual(waiting_rel['state'], 'waiting_reply')
+        self.assertEqual(waiting_rel['resource_state'], 'released')
+        self.assertEqual(waiting_rel['close_receipt']['business_state'], 'waiting_reply')
+        self.assertEqual(facade.release_only(cli_client, waiting_no_q['id'], expected_turn=1, abandon=True)['state'],
+                         'waiting_reply')
+
 if __name__ == '__main__':
     unittest.main()

@@ -98,10 +98,13 @@ class ReleaseFence:
                 entry['status'] = 'release-revoked'
         if task.get('intervention', {}).get('status') in {'pending', 'queued', 'target_started'}:
             task['intervention']['status'] = 'release-revoked'
+        business_state = task['state']
+        if source == 'explicit-abandonment' and business_state == 'unknown':
+            task.update(state='closed', prompt='', runner_pid=0)
         task.update(resource_state='released', release_epoch=task.get('release_epoch', 1))
         receipt = dict(previous, state='released', phase='resource-only', operation=source,
             source=source, task=task['id'], turn=task['turn'], actor=actor,
-            business_state=task['state'], resource_state='released', released_at=time.time(),
+            business_state=business_state, resource_state='released', released_at=time.time(),
             external_close_attempted=any(a.get('operation') == 'close' for a in previous.get('attempts', [])),
             arbitraryDetachedDescendantsProven=False,
             risk=risk or 'Native session or detached work may still be active; release is not stop or business success')

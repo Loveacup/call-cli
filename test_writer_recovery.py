@@ -81,8 +81,9 @@ class ExplicitReleaseTests(unittest.TestCase):
             self.assertEqual(release(abandon=False)['task']['close_receipt']['state'], 'unknown')
             result = release()['task']
             repeated = release()['task']
-            self.assertEqual(result['state'], 'unknown')
+            self.assertEqual(result['state'], 'closed')
             self.assertEqual(result['resource_state'], 'released')
+            self.assertEqual(result['close_receipt']['business_state'], 'unknown')
             self.assertEqual(result['close_receipt'], repeated['close_receipt'])
             self.assertIn('may still be active', result['close_receipt']['risk'])
             self.assertEqual(c.status(original, task['id'])['origin'], before['origin'])
@@ -120,7 +121,8 @@ class ExplicitReleaseTests(unittest.TestCase):
                     outputs.append(json.loads(output.getvalue()))
                 self.assertEqual(outputs[0]['close_receipt'], outputs[1]['close_receipt'])
                 self.assertEqual(outputs[0]['close_receipt']['operation'], 'explicit-abandonment')
-                self.assertEqual(outputs[0]['state'], 'unknown')
+                self.assertEqual(outputs[0]['close_receipt']['business_state'], 'unknown')
+                self.assertEqual(outputs[0]['state'], 'closed')
                 self.assertEqual((backend.closes, backend.probes), (1, 1))
                 c.start(current, cwd=directory, prompt='authorized new writer', write=True)
 

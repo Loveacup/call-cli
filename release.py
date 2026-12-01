@@ -695,6 +695,11 @@ def recover_native(store, origin, task_id, expected_turn, operation, backend=Non
                 if (receipt.get('operation') == 'unlaunched-queue-retirement'
                         and origin.profile in {'standalone', 'omp-extension'}):
                     raise PermissionError('Queue retirement requires the trusted Hermes host')
+                if abandon and current.get('state') == 'unknown' and _runner_inactive(current):
+                    receipt.setdefault('business_state', 'unknown')
+                    current.update(state='closed', prompt='', runner_pid=0)
+                    Release.install(db)
+                    Release._publish(db, current, receipt)
                 return receipt
             # The same SQLite writer lock serializes this with claim_launch.
             if current['state'] == 'queued' and abandon:
