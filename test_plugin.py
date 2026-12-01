@@ -69,7 +69,7 @@ class PluginTests(unittest.TestCase):
             self.assertFalse(hasattr(ctx,'calls'))
             for model,expected,mode in ((None,'gemini-pro-orchestrator','native'),
                     ('oc','gemini-pro-orchestrator','off'),('oas','gemini-pro-orchestrator-argon','native'),
-                    ('4a','gemini-4-argon','off'),('4as','gemini-4-argon','native')):
+                    ('4a','gemini-pro-orchestrator-argon','off'),('4as','gemini-pro-orchestrator-argon','native')):
                 task=c.handle(dict(action='start',agent='agy',cwd=root,prompt='synthetic',model=model))['task']
                 self.assertEqual((task['model'],task['agy_swarm']),(expected,mode))
             self.assertIn('teamwork',mod.SCHEMA['parameters']['properties']['agy_mode']['enum'])

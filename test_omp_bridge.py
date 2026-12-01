@@ -38,7 +38,7 @@ class HostBridgeTests(unittest.TestCase):
         self.assertEqual(self.launches,[])
         for model,expected,mode in ((None,'gemini-pro-orchestrator','native'),
                 ('oc','gemini-pro-orchestrator','off'),('oas','gemini-pro-orchestrator-argon','native'),
-                ('4a','gemini-4-argon','off'),('4as','gemini-4-argon','native')):
+                ('4a','gemini-pro-orchestrator-argon','off'),('4as','gemini-pro-orchestrator-argon','native')):
             task=self.call('start',agent='agy',cwd=self.tmp.name,prompt='synthetic',model=model)['task']
             self.assertEqual((task['model'],task['agy_swarm']),(expected,mode))
             self.assertEqual((self.launches[-1]['model'],self.launches[-1]['agy_swarm']),(expected,mode))
