@@ -10,7 +10,7 @@
 
 | 检查项 | 当前观察值 | 说明与来源 |
 | --- | --- | --- |
-| 工作区路径 | `/Volumes/22335/projects/callcli-architecture.7FDecu/ocs` | 独立只写架构文档 worktree，禁止改写产品源码/测试/夹具/`skill/*` |
+| 工作区路径 | `worktrees/ocs`（独立的文档 worktree） | 独立只写架构文档 worktree，禁止改写产品源码/测试/夹具/`skill/*` |
 | Git 分支与基线 | `architecture/ocs` @ `b4bcca2` (`b4bcca239e05ad0fa3e3ca6f18b2fa91f074da3e`) | 基线提交标题：`fix: settle lost Call CLI runners without releasing write holds` |
 | 纳管文件总量 | `141` 个 tracked 文件，总计 `50,624` 行 | `git ls-files \| wc -l` 与 `git ls-files \| xargs wc -l` 实测（含 19 个根 `.py`、2 个 `dashboard/*`、9 个 `.cjs/.mjs/.ps1`、6 个 `compat/hermes-silence/*`、50 个 `test_*.py`、8 个 `test_*.cjs/.mjs/.ps1`、8 个 `fixtures/*` 及根/文档/技能资产） |
 | 本机 Python | `/opt/homebrew/bin/python3` (`Python 3.15.2`)；`/opt/homebrew/bin/python3.13` (`Python 3.13.18`) | 只读 `python3 --version` 与 `python3.13 --version` 实测 |
