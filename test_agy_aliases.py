@@ -271,7 +271,13 @@ class AgyAliasTests(unittest.TestCase):
                 self.assertEqual((fields['model'], fields['agy_swarm']), (model_id, default_swarm))
                 for mode, route in (('single', 'off'), ('swarm', 'native'), ('teamwork', 'native'), ('dynamic', 'native')):
                     explicit = prepare_start('agy', model_id, agy_mode=mode)
-                    self.assertEqual((explicit['model'], explicit['agy_mode'], explicit['agy_swarm']), (model_id, mode, route))
+                    # AGY's ACP advertises hydrogen bare with a thought_level option, so the
+                    # off route must split an advertised fusion ID back into the two.
+                    expected = model_id
+                    if route == 'off' and model_id.startswith('gemini-4-hydrogen-'):
+                        expected, _, level = model_id.rpartition('-')
+                        self.assertEqual(explicit['effort'], level)
+                    self.assertEqual((explicit['model'], explicit['agy_mode'], explicit['agy_swarm']), (expected, mode, route))
                 self.assertEqual(prepare_start('agy', model_id, agy_swarm='off')['agy_swarm'], 'off')
                 self.assertEqual(prepare_start('agy', model_id, agy_swarm='native')['agy_swarm'], 'native')
 
@@ -593,6 +599,25 @@ class AgyAliasTests(unittest.TestCase):
         self.assertEqual(set(hermes_aliases), expected_aliases)
         self.assertIn('OC/OA/ON', props['effort']['description'])
         self.assertIn('bare=off, s/t=native', props['agy_swarm']['description'])
+
+
+class FusedModelIdTests(unittest.TestCase):
+    """`agy models` lists fusion IDs; ACP advertises the bare model plus thought_level."""
+
+    def test_off_route_splits_the_effort_suffix(self):
+        fields = prepare_start('agy', 'gemini-4-hydrogen-medium', agy_swarm='off')
+        self.assertEqual(fields['model'], 'gemini-4-hydrogen')
+        self.assertEqual(fields['effort'], 'medium')
+        self.assertEqual(fields['agy_swarm'], 'off')
+
+    def test_explicit_effort_wins_over_the_suffix(self):
+        fields = prepare_start('agy', 'gemini-4-hydrogen-medium', 'high', agy_swarm='off')
+        self.assertEqual((fields['model'], fields['effort']), ('gemini-4-hydrogen', 'high'))
+
+    def test_native_route_is_left_alone(self):
+        fields = prepare_start('agy', 'gemini-4-hydrogen-medium', agy_swarm='native')
+        self.assertEqual(fields['model'], 'gemini-4-hydrogen-medium')
+        self.assertNotIn('effort', fields)
 
 
 if __name__ == '__main__':

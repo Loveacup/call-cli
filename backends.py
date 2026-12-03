@@ -44,6 +44,10 @@ _AGY_BAD_SHORTHAND_RE = re.compile(
     r'(?:o[can]|g?4[cahn])[st]*(?:[ ,_:/+\-]*(?:o[can]|g?4[cahn])[st]*)*(?: +[st]+)?(?:-(?:low|medium|high|xhigh))?',
     re.IGNORECASE,
 )
+# Advertised models carry the effort level as a suffix; ACP wants the two apart. Only
+# hydrogen is advertised bare-with-thought_level, so only it gets split.
+_AGY_FUSED_ID = re.compile(r'(gemini-[a-z0-9-]+?)-(low|medium|high|xhigh)')
+_AGY_ACP_SPLIT = frozenset({'gemini-4-hydrogen'})
 
 
 def _oar_backend():
@@ -153,6 +157,15 @@ def prepare_start(agent, model=None, effort=None, agy_approval=None, *, agy_swar
     mode = ('off' if argon else 'native') if agy_swarm is None else agy_swarm
     if mode not in {'native', 'off'}:
         raise ValueError('agy_swarm must be native or off')
+    if mode == 'off':
+        # AGY lists fused IDs (`gemini-4-hydrogen-medium`) in `agy models`, but its ACP
+        # server advertises the bare model plus a `thought_level` option, so passing the
+        # fused ID straight through fails session creation with unsupported_model.
+        fused = _AGY_FUSED_ID.fullmatch(model) if isinstance(model, str) else None
+        if fused and fused.group(1) in _AGY_ACP_SPLIT:
+            model = fused.group(1)
+            if effort is None:
+                effort = fused.group(2)
     if mode == 'off' and agy_worker_model is not None:
         raise ValueError('agy_worker_model requires native swarm')
     if mode == 'native':
