@@ -53,6 +53,11 @@ class InterruptionContinuityTests(unittest.TestCase):
         self.assertEqual(is_standalone_incomplete_diagnostic(API_EOF + '\n' + AGY_INTERRUPTED_LINE), 'interrupted')
         self.assertEqual(is_standalone_incomplete_diagnostic(API_EOF), 'provider_error')
         self.assertEqual(is_standalone_incomplete_diagnostic('⚠ API error: upstream 503'), 'provider_error')
+        self.assertEqual(is_standalone_incomplete_diagnostic('⚠ NOT_FOUND (code 404): Requested entity was not found.'),
+                         'provider_error')
+        self.assertEqual(is_standalone_incomplete_diagnostic('NOT_FOUND (code 404): Requested entity was not found.'),
+                         'provider_error')
+        self.assertIsNone(is_standalone_incomplete_diagnostic('⚠ NOT_FOUND (code 404) but the answer is 42'))
         self.assertIsNone(is_standalone_incomplete_diagnostic(API_EOF + '\nVerified result: 42'))
         self.assertIsNone(is_standalone_incomplete_diagnostic('Previously saw "' + AGY_INTERRUPTED_LINE + '" before completion.'))
 
@@ -67,6 +72,15 @@ class InterruptionContinuityTests(unittest.TestCase):
 
         # Provider error alone settles unknown
         with self.workspace(dict(foreground=[_text(API_EOF + '\n')], replays=[[_text(API_EOF + '\n')]])) as (_, c, client, task, _):
+            rc = self.execute(c, task)
+            st = c.status(client, task['id'])
+            self.assertEqual((rc, st['state']), (1, 'unknown'))
+            self.assertNotIn('native_result', st)
+            self.assertIn('provider API error diagnostic', st['settlement_note'])
+
+        # Provider HTTP-status error alone (⚠ NOT_FOUND (code 404)) settles unknown too
+        not_found = '⚠ NOT_FOUND (code 404): Requested entity was not found.'
+        with self.workspace(dict(foreground=[_text(not_found + '\n')], replays=[[_text(not_found + '\n')]])) as (_, c, client, task, _):
             rc = self.execute(c, task)
             st = c.status(client, task['id'])
             self.assertEqual((rc, st['state']), (1, 'unknown'))
