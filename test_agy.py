@@ -126,7 +126,7 @@ class AgyTests(unittest.TestCase):
             launched=[]
             c=Collaboration(Path(root)/'tasks.db',launch=launched.append)
             client=c.connect('codex')['client_id']
-            cases=((None,'gemini-pro-orchestrator','native'),
+            cases=((None,'gemini-4-hydrogen','native'),
                    ('oc','gemini-pro-orchestrator','off'),('ocs','gemini-pro-orchestrator','native'),
                    ('oa','gemini-pro-orchestrator-argon','off'),('oas','gemini-pro-orchestrator-argon','native'),
                    ('4c','gemini-4-carbon','off'),('4cs','gemini-4-carbon','native'),
@@ -161,7 +161,7 @@ class AgyTests(unittest.TestCase):
                     ({'model':'oat'},'gemini-pro-orchestrator-argon'),
                     ({'model':'4ct'},'gemini-4-carbon'),({'model':'4at'},'gemini-pro-orchestrator-argon'),
                     ({'model':'4ht'},'gemini-4-hydrogen'),
-                    ({'agy_mode':'teamwork'},'gemini-pro-orchestrator')]:
+                    ({'agy_mode':'teamwork'},'gemini-4-hydrogen')]:
                 task=c.start(client,agent='agy',cwd=root,prompt='native task',**fields)
                 self.assertEqual((task['model'],task['agy_mode'],task['agy_swarm']),
                     (expected,'teamwork','native'))
@@ -230,8 +230,8 @@ class AgyTests(unittest.TestCase):
             c=Collaboration(Path(root)/'tasks.db',launch=lambda task:None)
             client=c.connect('omp')['client_id']
             for model,mode,expected_model,expected_mode in (
-                (None,None,'gemini-pro-orchestrator','native'),
-                (None,'off','gemini-pro-orchestrator','off'),
+                (None,None,'gemini-4-hydrogen','native'),
+                (None,'off','gemini-4-hydrogen','off'),
                 ('gemini-pro-orchestrator',None,'gemini-pro-orchestrator','native'),
                 ('gemini-pro-orchestrator-argon',None,'gemini-pro-orchestrator-argon','off'),
                 ('gemini-pro-orchestrator-argon','native','gemini-pro-orchestrator-argon','native'),

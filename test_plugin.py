@@ -67,7 +67,7 @@ class PluginTests(unittest.TestCase):
                     c.handle(dict(action='start',agent='agy',cwd=root,prompt='never send',model=model,agy_swarm=mode))
             self.assertEqual(c.handle({'action':'list'})['tasks'],[])
             self.assertFalse(hasattr(ctx,'calls'))
-            for model,expected,mode in ((None,'gemini-pro-orchestrator','native'),
+            for model,expected,mode in ((None,'gemini-4-hydrogen','native'),
                     ('oc','gemini-pro-orchestrator','off'),('oas','gemini-pro-orchestrator-argon','native'),
                     ('4a','gemini-pro-orchestrator-argon','off'),('4as','gemini-pro-orchestrator-argon','native')):
                 task=c.handle(dict(action='start',agent='agy',cwd=root,prompt='synthetic',model=model))['task']

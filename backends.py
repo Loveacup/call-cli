@@ -48,6 +48,9 @@ _AGY_BAD_SHORTHAND_RE = re.compile(
 # hydrogen is advertised bare-with-thought_level, so only it gets split.
 _AGY_FUSED_ID = re.compile(r'(gemini-[a-z0-9-]+?)-(low|medium|high|xhigh)')
 _AGY_ACP_SPLIT = frozenset({'gemini-4-hydrogen'})
+# Whatever the account currently advertises is the safe default; naming a family the
+# server has not advertised only ends in a session-create failure.
+_AGY_DEFAULT_MODEL = 'gemini-4-hydrogen'
 
 
 def _oar_backend():
@@ -151,7 +154,7 @@ def prepare_start(agent, model=None, effort=None, agy_approval=None, *, agy_swar
             model = _AGY_ALIASES[base]
         elif _AGY_BAD_SHORTHAND_RE.fullmatch(model):
             raise ModelSelectionError('Invalid AGY shorthand; use oc/oa/on/4c/4a/4h/4n/g4c/g4a/g4h/g4n with at most one s or t suffix')
-    model = 'gemini-pro-orchestrator' if model is None else model
+    model = _AGY_DEFAULT_MODEL if model is None else model
     argon = isinstance(model, str) and (model == 'gemini-pro-orchestrator-argon'
         or model == 'gemini-4-argon' or model.startswith('gemini-4-argon-'))
     mode = ('off' if argon else 'native') if agy_swarm is None else agy_swarm

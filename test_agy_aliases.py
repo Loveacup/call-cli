@@ -103,7 +103,7 @@ class AgyAliasTests(unittest.TestCase):
             {
                 'agy_approval': 'skip-permissions',
                 'execution_policy': 'native-skip',
-                'model': 'gemini-pro-orchestrator',
+                'model': 'gemini-4-hydrogen',
                 'agy_swarm': 'native',
                 'agy_mode': 'swarm',
             },
