@@ -201,7 +201,7 @@ for line in sys.stdin:
                 update(dict(sessionUpdate='available_commands_update', availableCommands=[dict(name='swarm'), dict(name='teamwork')]))
     elif method == 'session/set_config_option':
         if closed:
-            send(dict(id=msg['id'], error=dict(code=-32602, message='Session not found')))
+            send(dict(id=msg['id'], error=dict(code=int(os.environ.get('AGY_NATIVE_NOTFOUND_CODE', '-32602')), message='Session not found')))
             continue
         if msg['params']['configId'] == 'model':
             model = msg['params']['value']

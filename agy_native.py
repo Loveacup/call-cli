@@ -98,6 +98,9 @@ except ImportError:
 
 COMMAND_ADVERTISE_COLD_TIMEOUT = 2.0
 COMMAND_ADVERTISE_SETTLE_TIMEOUT = 0.5
+# A turn that shows no visible progress for this many consecutive review windows is
+# declared stalled rather than poked forever; see review() below.
+MAX_QUIET_REVIEWS = 3
 
 
 
@@ -314,7 +317,8 @@ class NativeOwner:
                         error = frame['error']
                         self.last_rpc_error = error
                         # Exact structured not-found is used only as close readback.
-                        if (error.get('code') == -32602 and error.get('message') in
+                        # AGY 1.5.23 answers a closed session with -32002, older builds with -32602.
+                        if (error.get('code') in {-32602, -32002} and error.get('message') in
                                 {'Session not found', 'Session not found: '+str(self.session_id)}):
                             raise ProtocolError('session_not_found')
                         raise ProtocolError('Native ACP request rejected: '+method)
@@ -1667,10 +1671,11 @@ def run_native(store, task, emit, policy):
                         unrecovered_live_tool_failure = False
                         failed_tools_by_seq.clear()
             def publish_update(entry):
-                nonlocal last_visible
+                nonlocal last_visible, quiet_reviews
                 live_updates.append(entry)
                 if entry.get('sessionUpdate') != 'user_message_chunk':
                     last_visible = time.monotonic()
+                    quiet_reviews = 0
                 for kind, text in decoder.feed(dict(params=dict(update=entry))):
                     if kind == 'answer':
                         _record_live_wire_answer(0, text)
@@ -1681,12 +1686,24 @@ def run_native(store, task, emit, policy):
                         live_wire_answers_by_seq[0] = []
                     _note_tool_status(entry.get('toolCallId'), _safe_tool_status(entry), 0)
             started_at = last_notice = last_visible = time.monotonic()
+            quiet_reviews = 0
             def review():
-                nonlocal last_notice
+                nonlocal last_notice, quiet_reviews
                 now = time.monotonic()
                 if (not owner.review_blocked and now-last_notice >= 600
                         and store.get(task['id'])['state'] == 'running'):
                     notice_kind = 'quiet' if now - last_visible >= 600 else 'checkpoint'
+                    if notice_kind == 'quiet':
+                        # Repeating the same notice forever is not supervision: after this many
+                        # windows with no visible progress, stop poking and settle as stalled.
+                        if quiet_reviews >= MAX_QUIET_REVIEWS:
+                            owner.review_blocked = True
+                            raise ProtocolError(
+                                f'Native work stalled without visible progress after '
+                                f'{MAX_QUIET_REVIEWS} quiet review windows; retain HOLD')
+                        quiet_reviews += 1
+                    else:
+                        quiet_reviews = 0
                     emit('stage', 'Coordinator review requested: native work pending; no cancellation or prompt sent.',
                          quiet_notice=True, notice_kind=notice_kind, elapsed=int(now - started_at))
                     last_notice = now
@@ -2231,6 +2248,7 @@ def run_native(store, task, emit, policy):
                     last_semantic_change = now
                 if any(e.get('sessionUpdate') != 'user_message_chunk' for e in fresh) or has_recovery:
                     last_visible = time.monotonic()
+                    quiet_reviews = 0
                 effective_tool_ids = {
                     e.get('toolCallId') for e in effective_history
                     if e.get('sessionUpdate') == 'tool_call' and e.get('toolCallId')
@@ -2302,10 +2320,11 @@ def run_native(store, task, emit, policy):
                     current_interaction = entry['interaction_seq']
                     dialogue_live = []
                     def publish_dialogue(update):
-                        nonlocal last_visible
+                        nonlocal last_visible, quiet_reviews
                         dialogue_live.append(update)
                         if update.get('sessionUpdate') != 'user_message_chunk':
                             last_visible = time.monotonic()
+                            quiet_reviews = 0
                         for kind, text in decoder.feed(dict(params=dict(update=update))):
                             if kind == 'answer':
                                 _record_live_wire_answer(current_interaction, text)

@@ -1,6 +1,25 @@
 'use strict';
 // Public Shared Runtime only. Never load authentication or submit/resume a turn.
-const {loadRuntime, resolveConfiguredAgentArgv, renderArgvIdentity, splitCommandLine} = require('./shared-prompt.cjs');
+const {resolveConfiguredAgentArgv, renderArgvIdentity, splitCommandLine} = require('./shared-prompt.cjs');
+
+// Local exact recovery binds the selected CLI and SDK to one installation, not to a task's age.
+async function loadReleaseRuntime() {
+  const fs = require('node:fs'), path = require('node:path');
+  const exec = (bin, args) => require('node:child_process').execFileSync(bin, args,
+    {encoding:'utf8', timeout:10000, stdio:['ignore','pipe','pipe']}).trim();
+  const root = fs.realpathSync(path.join(exec('npm', ['root','-g']), 'acpx'));
+  const manifest = path.join(root, 'package.json');
+  const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  const bin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.acpx;
+  if (pkg.name !== 'acpx' || typeof bin !== 'string' || typeof pkg.version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(pkg.version))
+    throw Error('ACPX_VERSION_MISMATCH');
+  const cli = fs.realpathSync(exec('/usr/bin/which', ['acpx']));
+  const entry = fs.realpathSync(require('node:module').createRequire(manifest).resolve('acpx/runtime'));
+  if (!cli.startsWith(root + path.sep) || !entry.startsWith(root + path.sep) ||
+      cli !== fs.realpathSync(path.resolve(root, bin)) || exec(process.execPath,[cli,'--version']) !== pkg.version)
+    throw Error('ACPX_VERSION_MISMATCH');
+  return import(require('node:url').pathToFileURL(entry).href);
+}
 
 const MATCH_FIELDS = ['record_lookup_found','record_id_match','backend_session_match','cwd_match',
   'request_match','closed_expected','closed_observed','name_lookup_found','name_scope_match'];
@@ -57,7 +76,9 @@ async function withRuntime(target, deps, operation, body) {
   let runtime, primary;
   const context = {operation, stage:'load', substep:'load_runtime'};
   try {
-    const sdk = await (deps.loadRuntime ?? loadRuntime)('0.22.0');
+    const sdk = await (deps.loadRuntime ?? loadReleaseRuntime)();
+    if (typeof sdk.createAgentRegistry !== 'function' || typeof sdk.createSharedAcpRuntime !== 'function')
+      throw Error('SHARED_RUNTIME_UNAVAILABLE');
     context.stage='registry'; context.substep='create_registry';
     const win = (deps.platform ?? process.platform) === 'win32';
     const defaultScopes = AGENT_SCOPES[target.agent] ?? [target.agent];
@@ -92,13 +113,17 @@ async function withRuntime(target, deps, operation, body) {
     context.stage='create'; context.substep='create_runtime';
     runtime=sdk.createSharedAcpRuntime({cwd:target.cwd,agentRegistry,
       permissionMode:'approve-reads',nonInteractivePermissions:'deny',authCredentials:{},authPolicy:'skip',timeoutMs:15000});
+    const required = ['getStatus','shutdown'];
+    if (operation !== 'resolve') required.push('findSession');
+    if (operation === 'close') required.push('close');
+    if (required.some(method => typeof runtime?.[method] !== 'function')) throw Error('SHARED_RUNTIME_UNAVAILABLE');
     return await body(runtime, context, candidates);
   } catch (error) {
     primary=error instanceof Error ? error : Error('BACKEND_FAILURE');
     Object.assign(primary,context);
     throw primary;
   } finally {
-    if (runtime) {
+    if (typeof runtime?.shutdown === 'function') {
       try {await runtime.shutdown();}
       catch (error) {
         const failure={name:error instanceof Error ? error.name : 'Error'};

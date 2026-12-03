@@ -1346,14 +1346,14 @@ class NativeOwnerTests(unittest.TestCase):
 
 
     def test_foreground_and_background_cancel_settle_via_session_unload_without_claiming_descendants_stopped(self):
-        for foreground in (True, False):
-            with self.subTest(foreground=foreground), tempfile.TemporaryDirectory() as directory:
+        for foreground, notfound_code in ((True, -32602), (False, -32602), (True, -32002), (False, -32002)):
+            with self.subTest(foreground=foreground, notfound_code=notfound_code), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 executable = root/'agy'
                 executable.write_text('#!'+sys.executable+'\n'+(Path(__file__).parent/'fixtures/agy_native_agent.py').read_text())
                 executable.chmod(0o700)
                 with patch.dict(os.environ, PATH=str(root)+os.pathsep+os.environ['PATH'],
-                                AGY_NATIVE_FIXTURE=str(root), AGY_NATIVE_BLOCK='1' if foreground else ''), patch('updates.DEFAULT_LOCK_ROOT', root/'locks'), patch('updates.ensure_current', return_value={'decision':'fixture'}):
+                                AGY_NATIVE_FIXTURE=str(root), AGY_NATIVE_BLOCK='1' if foreground else '', AGY_NATIVE_NOTFOUND_CODE=str(notfound_code)), patch('updates.DEFAULT_LOCK_ROOT', root/'locks'), patch('updates.ensure_current', return_value={'decision':'fixture'}):
                     c = Collaboration(root/'tasks.db', launch=lambda task: None)
                     client = c.connect('omp')['client_id']
                     task = c.start(client, agent='agy', cwd=directory, prompt='owned', write=True)

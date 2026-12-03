@@ -32,6 +32,21 @@ def _native_skip(task):
     return task.get('execution_policy') == 'native-skip'
 
 
+def _reported_unadvertised_model(stdout, model):
+    # ACPX 0.23 uses a generic runtime code; only recognize its model-bound create diagnostic.
+    if not model or not stdout or len(stdout) > 16384:
+        return False
+    try:
+        reply = json.loads(stdout)
+        error = reply['error']
+        return (reply['jsonrpc'] == '2.0' and reply['id'] is None and error['code'] == -32603
+                and error['data'] == {'origin': 'cli', 'acpxCode': 'RUNTIME', 'sessionId': 'unknown'}
+                and isinstance(error['message'], str) and error['message'].startswith(
+                    f'Cannot apply --model "{model}": the ACP agent did not advertise that model. Available models: '))
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
 class AcpxBackend:
     def prepare_start(self, model, effort, approval):
         if approval is not None:
@@ -257,6 +272,8 @@ class AcpxBackend:
                 store.update(task_id,session_creation_attempted=True)
                 new = self.control(task,'new',timeout=60)
                 if new.returncode:
+                    if task['agent'] == 'agy' and _reported_unadvertised_model(new.stdout, task.get('model')):
+                        failure_reason = 'unsupported_model'
                     raise RuntimeError('ACPX session creation failed (exit '+str(new.returncode)+')')
                 created = json.loads(new.stdout)
                 record_id = created.get('acpxRecordId')
@@ -561,6 +578,9 @@ class AcpxBackend:
             # Exception text and subprocess stderr can contain prompts or credentials.
             note = ('Execution diagnostic: stage='+failure_stage+' reason='+failure_reason+
                     '; outcome unknown. Preserve HOLD; reconcile the exact session and artifacts; no automatic replay.')
+            if failure_reason == 'unsupported_model':
+                note += (' ACPX reports the requested model was not advertised. On the execution device, from the installed Call CLI directory, '
+                         'run node ./models.cjs with the absolute task directory as its argument. Select an exact availableModelIds entry.')
             emit('diagnostic', note, stage=failure_stage, reason_code=failure_reason)
             return TurnResult('unknown', None, None, note)
         finally:
