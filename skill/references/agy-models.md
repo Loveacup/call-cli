@@ -77,3 +77,23 @@ acpx --cwd "$WORK" --format json --agent 'agy acp' sessions history --limit 10 "
 ## 版本与维护
 
 通用版本、来源／安装检查及升级边界统一见[维护检查](maintenance.md)，不因 AGY 特例扩大到其他 CLI。每轮在既有共享安装锁内核对当前 CLI／SDK 身份；首轮 latest 查询是历史，续轮不重新联网或安装。
+
+## 列表 ≠ 可用：账号档位决定（2026-12-04 实测）
+
+TUI 的 `Switch Model` 会列出整个目录：Gemini 4 Hydrogen / Carbon / Neon、Claude Opus 5.5 / Sonnet 5.5，并带 Effort 滑杆。但**当前账号档位不够的条目选不动**：光标移到 Gemini 4 Carbon / Neon / Claude 时，底部写 `Paid Pro · Available on paid Google AI Pro and Ultra plans. Not included with your current plan.`，按 Enter 不切换，页脚仍是 `auto · Gemini 4 Hydrogen · high`；`/usage` 同时只列 `Models within this group: Gemini 4 Hydrogen`。
+
+同一时刻三条非交互路径都只有 Hydrogen：`agy models` → 4 条 `gemini-4-hydrogen-{low,medium,high,xhigh}`（同一模型 4 档 effort，不是 4 个模型）；`agy -p --model gemini-4-carbon` → `not recognized as a known model`；ACP `models.cjs` → `availableModelIds: ["gemini-4-hydrogen"]`。
+
+结论：这是**账号订阅档位**过滤（Starter 只含 Hydrogen），不是 AGY 故障，也不是 Call-CLI 模型表写错。订阅恢复到 Pro 后，ACP 广告立刻变成 8 个（neon/carbon/hydrogen + `gemini-pro-orchestrator`(Carbon)/`-neon`/`-argon` + claude-opus-5-5/sonnet-5-5），无需改代码，显式模型原样透传。
+
+## orchestrator 是模型 ID，且 swarm 只能配它
+
+`gemini-pro-orchestrator`(-neon/-argon) 是 **ACP 广告表里的模型 ID**（显示名 `Orchestrator (X)`），只在付费档位出现；离线 `agy models` 与 `--model` 校验认不到它，所以只在 ACP/OAR 通道可用。简称 `on` = 它，后缀 `s` = swarm，故 `ons` = orchestrator-neon + swarm。
+
+- 单代理用普通模型（`4n` = `gemini-4-neon`）
+- swarm 必须配 orchestrator 系列；拿普通模型开 swarm 会被判 `Model family or effort is not advertised`
+- 任务默认模型取当前账号广告的那一个（`_AGY_DEFAULT_MODEL = gemini-4-hydrogen`），不硬编码 `gemini-pro-orchestrator`
+
+## 上游错误行不能算回答
+
+AGY 会把上游故障当成唯一的助手文本，如 `⚠ NOT_FOUND (code 404): Requested entity was not found.`。这类单行错误必须结算为 `unknown`+HOLD（不写 `native_result`、不自动重放），不能因为 `stop_reason=end_turn`、exit 0 就判 completed；有真实内容的回答里提到错误词不算。
