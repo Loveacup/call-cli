@@ -58,6 +58,11 @@ class InterruptionContinuityTests(unittest.TestCase):
         self.assertEqual(is_standalone_incomplete_diagnostic('NOT_FOUND (code 404): Requested entity was not found.'),
                          'provider_error')
         self.assertIsNone(is_standalone_incomplete_diagnostic('⚠ NOT_FOUND (code 404) but the answer is 42'))
+        # 无 code 的状态名也算上游错误，但仍要求整段只有这一行
+        self.assertEqual(is_standalone_incomplete_diagnostic('⚠ PERMISSION_DENIED: no access to doc'), 'provider_error')
+        self.assertEqual(is_standalone_incomplete_diagnostic('UNAVAILABLE: fetch failed'), 'provider_error')
+        self.assertIsNone(is_standalone_incomplete_diagnostic('UNAVAILABLE: retried with fallback, answer is 42\n42'))
+        self.assertIsNone(is_standalone_incomplete_diagnostic('PERMISSION_DENIED: which file grants write access?'))
         self.assertIsNone(is_standalone_incomplete_diagnostic(API_EOF + '\nVerified result: 42'))
         self.assertIsNone(is_standalone_incomplete_diagnostic('Previously saw "' + AGY_INTERRUPTED_LINE + '" before completion.'))
 

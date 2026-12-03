@@ -9,8 +9,14 @@ import re
 AGY_FATAL_LINE = '\u26a0 Agent execution terminated due to error.'
 AGY_INVALID_OUTPUT_LINE = '\u26a0 Model produced invalid output.'
 AGY_INTERRUPTED_LINE = 'The stream was interrupted. Please continue the task you were working on.'
+_GRPC_STATUS = (
+    'CANCELLED|UNKNOWN|INVALID_ARGUMENT|DEADLINE_EXCEEDED|NOT_FOUND|ALREADY_EXISTS'
+    '|PERMISSION_DENIED|RESOURCE_EXHAUSTED|FAILED_PRECONDITION|ABORTED|OUT_OF_RANGE'
+    '|UNIMPLEMENTED|INTERNAL|UNAVAILABLE|DATA_LOSS|UNAUTHENTICATED'
+)
 _PROVIDER_ERROR_LINE_RE = re.compile(
-    r'^(?:\u26a0\s*)?(?:API error\b[^\r\n]*|[A-Z][A-Z0-9_]*\s*\(code\s*\d{3}\):[^\r\n]*)$', re.IGNORECASE)
+    r'^(?:\u26a0\s*)?(?:API error\b[^\r\n]*'
+    r'|(?:%s)\s*(?:\(code\s*\d{3}\))?:[^\r\n?]*)$' % _GRPC_STATUS, re.IGNORECASE)
 BOARD_HINT_RE = re.compile(
     r'Run /swarm board(?: \(default shortcut [^()\r\n]+\))?'
     r'(?: to open the live board)?\.?'

@@ -57,7 +57,7 @@ class CollaborationTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         client=self.c.connect('omp')['client_id']
-        for model,expected,mode in ((None,'gemini-pro-orchestrator','native'),
+        for model,expected,mode in ((None,'gemini-4-hydrogen','native'),
                 ('oc','gemini-pro-orchestrator','off'),('oas','gemini-pro-orchestrator-argon','native'),
                 ('4a','gemini-pro-orchestrator-argon','off'),('4as','gemini-pro-orchestrator-argon','native')):
             output=StringIO()

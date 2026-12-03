@@ -68,7 +68,7 @@ class OarCoexistTests(unittest.TestCase):
         self.assertEqual(prepare_start('codex'), {'execution_policy': 'native-skip'})
         self.assertEqual(prepare_start('agy'), {
             'agy_approval': 'skip-permissions',
-            'model': 'gemini-pro-orchestrator',
+            'model': 'gemini-4-hydrogen',
             'execution_policy': 'native-skip',
             'agy_swarm': 'native',
             'agy_mode': 'swarm',
