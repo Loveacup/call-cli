@@ -26,9 +26,32 @@ def _in_process_ro_connect(self):
         yield db
 
 
+def _needs_in_process_ro_workaround():
+    if sys.platform != 'darwin':
+        return False
+    exe = os.path.realpath(sys.executable)
+    return (
+        exe.startswith('/usr/bin/')
+        or exe.startswith('/System/Library/')
+        or '/CommandLineTools/' in exe
+        or '/Xcode.app/' in exe
+    )
+
+
+def _in_process_ro_patch(enabled=True):
+    if enabled and _needs_in_process_ro_workaround():
+        return patch.object(Store, 'ro_connect', _in_process_ro_connect)
+    return contextlib.nullcontext()
+
+
+def _obs_matches(c, client, task_id, *, reason, last_success_at):
+    obs = c.status(client, task_id).get('native_observation') or {}
+    return obs.get('response_pending_reason') == reason and obs.get('last_success_at') == last_success_at
+
+
 class TeamworkThinTests(unittest.TestCase):
     @contextlib.contextmanager
-    def workspace(self, fault='interview', explicit=False):
+    def workspace(self, fault='interview', explicit=False, in_process_ro=False):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
             executable=root/'agy'
@@ -38,7 +61,7 @@ class TeamworkThinTests(unittest.TestCase):
                     AGY_NATIVE_FIXTURE=directory,AGY_TEAMWORK_THIN=fault), \
                     patch('updates.DEFAULT_LOCK_ROOT',root/'locks'), \
                     patch('updates.ensure_current',return_value={'decision':'fixture'}), \
-                    patch.object(Store, 'ro_connect', _in_process_ro_connect), \
+                    _in_process_ro_patch(in_process_ro), \
                     contextlib.redirect_stdout(io.StringIO()):
                 c=Collaboration(root/'tasks.db',launch=lambda task:None)
                 client=c.connect('hermes')['client_id']
@@ -63,7 +86,7 @@ class TeamworkThinTests(unittest.TestCase):
         return [json.loads(line) for line in (root/'requests.jsonl').read_text().splitlines()]
 
     def test_delegation_waits_for_async_interview_replies_revision_and_final_close(self):
-        with self.workspace() as (root,c,client,task,thread):
+        with self.workspace(in_process_ro=True) as (root,c,client,task,thread):
             self.until(lambda:any(e['kind']=='answer' for e in c.events(client,task['id'])))
             time.sleep(.2)
             status=c.status(client,task['id'])
@@ -111,7 +134,7 @@ class TeamworkThinTests(unittest.TestCase):
 
     def test_reviewed_unterminated_interview_allows_public_failure_settlement(self):
         # The public report omitted the Q1 body; this is a synthetic equivalent.
-        with self.workspace('unterminated-failure') as (root,c,client,task,thread):
+        with self.workspace('unterminated-failure', in_process_ro=True) as (root,c,client,task,thread):
             (root/'interview').touch()
             self.until(lambda:c.status(client,task['id']).get('native_observation',{}).get('question_blockers'))
             self.assertEqual(c.status(client,task['id'])['questions'],[])
@@ -137,7 +160,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertFalse(any(r.get('method')=='session/cancel' for r in requests))
 
     def test_returned_old_interview_reply_does_not_answer_new_question(self):
-        with self.workspace('unterminated-failure') as (root,c,client,task,thread):
+        with self.workspace('unterminated-failure', in_process_ro=True) as (root,c,client,task,thread):
             (root/'followup').touch()
             (root/'interview').touch()
             self.until(lambda:c.status(client,task['id']).get('native_observation',{}).get('question_blockers'))
@@ -171,7 +194,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertFalse(any(r.get('method')=='session/prompt' for r in self.requests(root)))
 
     def test_delegation_without_public_question_or_final_remains_observable_and_cancel_is_single(self):
-        with self.workspace() as (root,c,client,task,thread):
+        with self.workspace(in_process_ro=True) as (root,c,client,task,thread):
             self.until(lambda:any(e['kind']=='answer' for e in c.events(client,task['id'])))
             self.until(lambda:c.status(client,task['id']).get('native_observation',{}).get('response_pending_reason')=='native_handoff_only')
             time.sleep(.2)
@@ -192,7 +215,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertEqual(c.close(client,task['id'])['state'],'closed')
 
     def test_cancel_during_dialogue_forwards_once_without_resume_or_close(self):
-        with self.workspace('cancel-dialogue') as (root,c,client,task,thread):
+        with self.workspace('cancel-dialogue', in_process_ro=True) as (root,c,client,task,thread):
             (root/'interview').touch()
             self.until(lambda:c.status(client,task['id']).get('questions'))
             question=c.status(client,task['id'])['questions'][0]
@@ -214,7 +237,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertEqual(c.close(client,task['id'])['state'],'closed')
 
     def test_replay_only_delegation_does_not_close_before_async_question(self):
-        with self.workspace('replay-only') as (root,c,client,task,thread):
+        with self.workspace('replay-only', in_process_ro=True) as (root,c,client,task,thread):
             self.until(lambda:any(e['kind']=='answer' for e in c.events(client,task['id'])))
             time.sleep(.2)
             self.assertEqual(c.status(client,task['id'])['state'],'running')
@@ -223,7 +246,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertNotIn('native_cleanup',c.status(client,task['id']))
 
     def test_coexisting_formal_q1_q4_and_incomplete_question_never_settle_until_recovered_and_answered(self):
-        with self.workspace('coexisting-q1-q4') as (root,c,client,task,thread):
+        with self.workspace('coexisting-q1-q4', in_process_ro=True) as (root,c,client,task,thread):
             self.until(lambda:any(e['kind']=='answer' for e in c.events(client,task['id'])))
             (root/'interview').touch()
             self.until(lambda:len(c.status(client,task['id']).get('questions',[]))==4
@@ -279,7 +302,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertEqual(c.close(client,task['id'])['state'],'closed')
 
     def test_formal_q1_q4_partial_and_new_q5_lifecycle_blocks_until_all_answered(self):
-        with self.workspace('multi-q1-q4') as (root,c,client,task,thread):
+        with self.workspace('multi-q1-q4', in_process_ro=True) as (root,c,client,task,thread):
             self.until(lambda:any(e['kind']=='answer' for e in c.events(client,task['id'])))
             (root/'interview').touch()
             self.until(lambda:len(c.status(client,task['id']).get('questions',[]))==4)
@@ -324,7 +347,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertEqual(c.close(client,task['id'])['state'],'closed')
 
     def test_same_interaction_unbound_dialogue_with_intervening_tool_call_supersedes_deferred_blocker(self):
-        with self.workspace('deferred-tool-before-user') as (root,c,client,task,thread):
+        with self.workspace('deferred-tool-before-user', in_process_ro=True) as (root,c,client,task,thread):
             self.until(lambda:any(e['kind']=='answer' for e in c.events(client,task['id'])))
             (root/'interview').touch()
             self.until(lambda:bool(c.status(client,task['id']).get('native_observation',{}).get('question_blockers')))
@@ -340,7 +363,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertEqual(c.close(client,task['id'])['state'],'closed')
 
     def test_unrelated_unbound_dialogue_same_and_cross_interaction_never_clears_fragment(self):
-        with self.workspace('deferred-tool-before-user') as (root,c,client,task,thread):
+        with self.workspace('deferred-tool-before-user', in_process_ro=True) as (root,c,client,task,thread):
             self.until(lambda:any(e['kind']=='answer' for e in c.events(client,task['id'])))
             (root/'interview').touch()
             self.until(lambda:bool(c.status(client,task['id']).get('native_observation',{}).get('question_blockers')))
@@ -385,7 +408,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertEqual(c.close(client,task['id'])['state'],'closed')
 
     def test_coexisting_formal_q1_q4_and_non_growing_fragment_settles_after_explicit_blocker_supersede(self):
-        with self.workspace('coexisting-q1-q4') as (root,c,client,task,thread):
+        with self.workspace('coexisting-q1-q4', in_process_ro=True) as (root,c,client,task,thread):
             self.until(lambda:any(e['kind']=='answer' for e in c.events(client,task['id'])))
             (root/'interview').touch()
             self.until(lambda:len(c.status(client,task['id']).get('questions',[]))==4
@@ -444,12 +467,9 @@ class TeamworkThinTests(unittest.TestCase):
                 sleep=time.sleep,
             )
             with self.subTest(fault=fault), patch('agy_native.time', timer), \
-                    self.workspace(fault) as (root, c, client, task, thread):
+                    self.workspace(fault, in_process_ro=True) as (root, c, client, task, thread):
                 self.until(
-                    lambda: (
-                        c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                        and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
-                    )
+                    lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0)
                 )
                 for target in (50.0, 100.0, 119.0, 119.5):
                     clock[0] = target

@@ -33,6 +33,24 @@ def _in_process_ro_connect(self):
         yield db
 
 
+def _needs_in_process_ro_workaround():
+    if sys.platform != 'darwin':
+        return False
+    exe = os.path.realpath(sys.executable)
+    return (
+        exe.startswith('/usr/bin/')
+        or exe.startswith('/System/Library/')
+        or '/CommandLineTools/' in exe
+        or '/Xcode.app/' in exe
+    )
+
+
+def _in_process_ro_patch(enabled=True):
+    if enabled and _needs_in_process_ro_workaround():
+        return patch.object(Store, 'ro_connect', _in_process_ro_connect)
+    return contextlib.nullcontext()
+
+
 def _write_fake_acpx_harness(root: Path):
     """Create a tiny zero-model fake acpx/node/npm executable set in root."""
     fake = root / 'acpx'
@@ -349,7 +367,7 @@ class ReviewTrackerTests(unittest.TestCase):
                     patch('updates.ensure_current', return_value={'decision': 'current'}), \
                     patch('updates.DEFAULT_LOCK_ROOT', root / 'locks'), \
                     patch('acpx_backend.time', SimpleNamespace(monotonic=lambda: now[0])), \
-                    patch.object(Store, 'ro_connect', _in_process_ro_connect):
+                    _in_process_ro_patch(True):
                 store = Store(root / 'tasks.db')
                 origin = Origin('test', 's1', 'k1')
                 task = store.create(origin, 'local', 'omp', str(root), 'CHURN_BLOCK', False)

@@ -29,6 +29,24 @@ def _in_process_ro_connect(self):
         yield db
 
 
+def _needs_in_process_ro_workaround():
+    if sys.platform != 'darwin':
+        return False
+    exe = os.path.realpath(sys.executable)
+    return (
+        exe.startswith('/usr/bin/')
+        or exe.startswith('/System/Library/')
+        or '/CommandLineTools/' in exe
+        or '/Xcode.app/' in exe
+    )
+
+
+def _in_process_ro_patch(enabled=True):
+    if enabled and _needs_in_process_ro_workaround():
+        return patch.object(Store, 'ro_connect', _in_process_ro_connect)
+    return contextlib.nullcontext()
+
+
 def _make_fake_clock():
     clock = [0.0]
     timer = SimpleNamespace(
@@ -70,7 +88,7 @@ def _advance_fake_clock(clock, c, client, task_id, target, *, step=50.0):
 
 class SwarmThinTests(unittest.TestCase):
     @contextlib.contextmanager
-    def workspace(self, fault='normal'):
+    def workspace(self, fault='normal', in_process_ro=False):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
             executable=root/'agy'
@@ -79,7 +97,7 @@ class SwarmThinTests(unittest.TestCase):
             with patch.dict(os.environ,PATH=str(root)+os.pathsep+os.environ['PATH'],AGY_NATIVE_FIXTURE=directory,
                     AGY_SWARM_THIN=fault), patch('updates.DEFAULT_LOCK_ROOT',root/'locks'), \
                     patch('updates.ensure_current',return_value={'decision':'fixture'}), \
-                    patch.object(Store, 'ro_connect', _in_process_ro_connect), \
+                    _in_process_ro_patch(in_process_ro), \
                     contextlib.redirect_stdout(io.StringIO()):
                 c=Collaboration(root/'tasks.db',launch=lambda task:None)
                 client=c.connect('hermes')['client_id']
@@ -108,7 +126,7 @@ class SwarmThinTests(unittest.TestCase):
             self.assertEqual(c.close(client,task['id'])['state'],'closed')
 
     def test_question_answer_and_revision_stay_on_original_owner(self):
-        with self.workspace('question') as (root,c,client,task,thread):
+        with self.workspace('question', in_process_ro=True) as (root,c,client,task,thread):
             deadline=time.monotonic()+20
             while not c.status(client,task['id']).get('questions') and time.monotonic()<deadline: time.sleep(.01)
             question=c.status(client,task['id'])['questions'][0]
@@ -168,7 +186,7 @@ class SwarmThinTests(unittest.TestCase):
             self.assertFalse(any(r.get('method')=='session/prompt' for r in requests))
 
     def test_active_public_tool_retains_owner_and_writer_until_result(self):
-        with self.workspace('async') as (root,c,client,task,thread):
+        with self.workspace('async', in_process_ro=True) as (root,c,client,task,thread):
             deadline=time.monotonic()+20
             while not any(e['kind']=='stage' for e in c.events(client,task['id'])) and time.monotonic()<deadline: time.sleep(.01)
             self.assertEqual(c.status(client,task['id'])['state'],'running')
@@ -188,7 +206,7 @@ class SwarmThinTests(unittest.TestCase):
             self.assertEqual(c.status(client,task['id'])['state'],'completed')
 
     def test_late_old_answer_cannot_complete_unanswered_revision(self):
-        with self.workspace('late-old') as (root,c,client,task,thread):
+        with self.workspace('late-old', in_process_ro=True) as (root,c,client,task,thread):
             deadline=time.monotonic()+20
             while not c.status(client,task['id']).get('questions') and time.monotonic()<deadline: time.sleep(.01)
             q=c.status(client,task['id'])['questions'][0]
@@ -208,7 +226,7 @@ class SwarmThinTests(unittest.TestCase):
             self.assertEqual([e['text'] for e in c.events(client,task['id']) if e['kind']=='answer'],['Native final replay'])
 
     def test_board_working_progress_keeps_owner_and_accepts_revision_until_final_result(self):
-        with self.workspace('board-working') as (root,c,client,task,thread):
+        with self.workspace('board-working', in_process_ro=True) as (root,c,client,task,thread):
             deadline=time.monotonic()+20
             while not any('Run /swarm board' in e['text'] for e in c.events(client,task['id'])) and time.monotonic()<deadline: time.sleep(.01)
             time.sleep(.2)
@@ -228,7 +246,7 @@ class SwarmThinTests(unittest.TestCase):
 
     def test_stage_only_and_board_only_each_keep_dialogue_open(self):
         for fault in ('status-working','board-only'):
-            with self.subTest(fault=fault),self.workspace(fault) as (root,c,client,task,thread):
+            with self.subTest(fault=fault),self.workspace(fault, in_process_ro=True) as (root,c,client,task,thread):
                 deadline=time.monotonic()+20
                 while not any(e['kind']=='stage' if fault=='status-working' else e['kind']=='answer' for e in c.events(client,task['id'])):
                     if time.monotonic()>deadline: self.fail('Native progress missing')
@@ -244,7 +262,7 @@ class SwarmThinTests(unittest.TestCase):
                 self.assertEqual((root/'result.txt').read_text(),'revised')
 
     def test_handoff_only_announces_required_action_once_and_keeps_waiting(self):
-        with self.workspace('board-only') as (root,c,client,task,thread):
+        with self.workspace('board-only', in_process_ro=True) as (root,c,client,task,thread):
             deadline=time.monotonic()+20
             notices=[]
             while time.monotonic()<deadline:
@@ -270,7 +288,7 @@ class SwarmThinTests(unittest.TestCase):
         self.assertIs(_classify_swarm_slice([add_tool,working_status,terminal_status],'Run /swarm board')['has_fresh_working_status'],False)
 
     def test_working_status_suppresses_handoff_action_notice(self):
-        with self.workspace('board-working') as (root,c,client,task,thread):
+        with self.workspace('board-working', in_process_ro=True) as (root,c,client,task,thread):
             deadline=time.monotonic()+20
             while c.status(client,task['id']).get('native_observation',{}).get('response_pending_reason')!='native_handoff_only' and time.monotonic()<deadline:
                 time.sleep(.01)
@@ -287,7 +305,7 @@ class SwarmThinTests(unittest.TestCase):
         ):
             clock, timer = _make_fake_clock()
             with self.subTest(case=label), patch.dict(os.environ, env_patch), \
-                    patch('agy_native.time', timer), self.workspace('board-working') as (root, c, client, task, thread):
+                    patch('agy_native.time', timer), self.workspace('board-working', in_process_ro=True) as (root, c, client, task, thread):
                 _wait_until(
                     lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                     f'{label}: handoff_only at T=0 not observed',
@@ -319,7 +337,7 @@ class SwarmThinTests(unittest.TestCase):
             self.assertEqual(c.close(client,task['id'])['state'],'closed')
 
     def test_new_status_observation_supersedes_historical_working(self):
-        with self.workspace('status-new-id') as (root,c,client,task,thread):
+        with self.workspace('status-new-id', in_process_ro=True) as (root,c,client,task,thread):
             deadline=time.monotonic()+20
             while not any(e['kind']=='answer' for e in c.events(client,task['id'])) and time.monotonic()<deadline: time.sleep(.01)
             time.sleep(.15)
@@ -1175,7 +1193,7 @@ _CONTINUITY_FAKE_AGY = textwrap.dedent("""\
 
 class SwarmContinuityTests(unittest.TestCase):
     @contextlib.contextmanager
-    def continuity_workspace(self, mode='multiline_wait'):
+    def continuity_workspace(self, mode='multiline_wait', in_process_ro=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             agy_bin = root / 'agy'
@@ -1188,7 +1206,7 @@ class SwarmContinuityTests(unittest.TestCase):
                 SWARM_CONTINUITY_MODE=mode,
             ), patch('updates.DEFAULT_LOCK_ROOT', root / 'locks'), \
                patch('updates.ensure_current', return_value={'decision': 'fixture'}), \
-               patch.object(Store, 'ro_connect', _in_process_ro_connect), \
+               _in_process_ro_patch(in_process_ro), \
                contextlib.redirect_stdout(io.StringIO()):
                 c = Collaboration(root / 'tasks.db', launch=lambda task: None)
                 client = c.connect('hermes')['client_id']
@@ -1231,7 +1249,7 @@ class SwarmContinuityTests(unittest.TestCase):
         return [json.loads(line) for line in req_path.read_text().splitlines() if line.strip()]
 
     def test_multiline_waiting_with_board_hint_keeps_owner_until_background_result(self):
-        with self.continuity_workspace('multiline_wait') as (root, c, client, task, thread):
+        with self.continuity_workspace('multiline_wait', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
                 'Turn 1 did not stay running in native_handoff_only',
@@ -1263,7 +1281,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertEqual(c.close(client, task['id'])['state'], 'closed')
 
     def test_terse_non_english_launch_without_board_hint_keeps_owner(self):
-        with self.continuity_workspace('terse_wait_no_board_hint') as (root, c, client, task, thread):
+        with self.continuity_workspace('terse_wait_no_board_hint', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
             )
@@ -1284,7 +1302,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertEqual(c.close(client, task['id'])['state'], 'closed')
 
     def test_same_owner_dialogue_redispatch_post_message_keeps_owner_until_wakeup(self):
-        with self.continuity_workspace('dialogue_redispatch') as (root, c, client, task, thread):
+        with self.continuity_workspace('dialogue_redispatch', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
             )
@@ -1317,7 +1335,7 @@ class SwarmContinuityTests(unittest.TestCase):
             ('dialogue_direct_resolve', 'Dialogue resolved: ALPHA|BETA'),
             ('dialogue_positive_terminal_status', 'Dialogue terminal resolved: ALPHA|BETA'),
         ):
-            with self.subTest(mode=mode), self.continuity_workspace(mode) as (root, c, client, task, thread):
+            with self.subTest(mode=mode), self.continuity_workspace(mode, in_process_ro=True) as (root, c, client, task, thread):
                 self._until(
                     lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
                 )
@@ -1350,7 +1368,7 @@ class SwarmContinuityTests(unittest.TestCase):
         ]
         for mode, raw_spec in cases:
             env_ctx = patch.dict(os.environ, SWARM_TEST_STATUS_OUTPUT=raw_spec) if raw_spec is not None else contextlib.nullcontext()
-            with self.subTest(mode=mode, raw_spec=raw_spec), env_ctx, self.continuity_workspace(mode) as (root, c, client, task, thread):
+            with self.subTest(mode=mode, raw_spec=raw_spec), env_ctx, self.continuity_workspace(mode, in_process_ro=True) as (root, c, client, task, thread):
                 self._until(
                     lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
                     f'{mode} ({raw_spec}) settled prematurely instead of staying running',
@@ -1376,7 +1394,7 @@ class SwarmContinuityTests(unittest.TestCase):
                 self.assertEqual(c.close(client, task['id'])['state'], 'closed')
 
     def test_wakeup_working_status_with_board_hint_waits_then_stale_working_completes(self):
-        with self.continuity_workspace('wakeup_working_status_with_board_hint') as (root, c, client, task, thread):
+        with self.continuity_workspace('wakeup_working_status_with_board_hint', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
             )
@@ -1405,7 +1423,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertEqual(c.close(client, task['id'])['state'], 'closed')
 
     def test_multihop_wakeup_done_post_and_final_board_mention_settle_cleanly(self):
-        with self.continuity_workspace('multihop_done') as (root, c, client, task, thread):
+        with self.continuity_workspace('multihop_done', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
             )
@@ -1433,7 +1451,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertEqual(c.close(client, task['id'])['state'], 'closed')
 
     def test_stale_native_work_pending_does_not_hang_completion(self):
-        with self.continuity_workspace('stale_status_pending') as (root, c, client, task, thread):
+        with self.continuity_workspace('stale_status_pending', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
             )
@@ -1452,7 +1470,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertEqual(c.close(client, task['id'])['state'], 'closed')
 
     def test_cancel_and_error_after_swarm_dispatch_never_hang_or_replay(self):
-        with self.continuity_workspace('cancel_while_waiting') as (root, c, client, task, thread):
+        with self.continuity_workspace('cancel_while_waiting', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
             )
@@ -1480,7 +1498,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertEqual(c.close(client, task['id'])['state'], 'closed')
 
         for mode in ('fg_invalid_output', 'bg_fatal'):
-            with self.subTest(mode=mode), self.continuity_workspace(mode) as (root, c, client, task, thread):
+            with self.subTest(mode=mode), self.continuity_workspace(mode, in_process_ro=(mode == 'bg_fatal')) as (root, c, client, task, thread):
                 if mode == 'bg_fatal':
                     self._until(
                         lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
@@ -1504,7 +1522,7 @@ class SwarmContinuityTests(unittest.TestCase):
         clock, timer = _make_fake_clock()
         with self.subTest(with_working_status=True), patch.dict(
             os.environ, SWARM_TEST_WITH_WORKING_STATUS='1'
-        ), patch('agy_native.time', timer), self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
+        ), patch('agy_native.time', timer), self.continuity_workspace('handoff_working_toggle', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
             )
@@ -1558,7 +1576,7 @@ class SwarmContinuityTests(unittest.TestCase):
         clock, timer = _make_fake_clock()
         with self.subTest(with_working_status=False), patch.dict(
             os.environ, SWARM_TEST_WITH_WORKING_STATUS='0'
-        ), patch('agy_native.time', timer), self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
+        ), patch('agy_native.time', timer), self.continuity_workspace('handoff_working_toggle', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
             )
@@ -1583,7 +1601,7 @@ class SwarmContinuityTests(unittest.TestCase):
         clock, timer = _make_fake_clock()
         with patch.dict(os.environ, SWARM_TEST_WITH_WORKING_STATUS='0'), \
                 patch('agy_native.time', timer), \
-                self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
+                self.continuity_workspace('handoff_working_toggle', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                 'add-only handoff_only at T=0 not observed',
@@ -1608,7 +1626,7 @@ class SwarmContinuityTests(unittest.TestCase):
     def test_dialogue_rearms_handoff_notice_for_second_wave_silence(self):
         clock, timer = _make_fake_clock()
         with patch('agy_native.time', timer), \
-                self.continuity_workspace('dialogue_redispatch') as (root, c, client, task, thread):
+                self.continuity_workspace('dialogue_redispatch', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                 'wave 1 handoff_only at T=0 not observed',
@@ -1687,7 +1705,7 @@ class SwarmContinuityTests(unittest.TestCase):
             clock, timer = _make_fake_clock()
             with self.subTest(case=label), patch.dict(os.environ, env_patch), \
                     patch('agy_native.time', timer), \
-                    self.continuity_workspace('periodic_working_polls') as (root, c, client, task, thread):
+                    self.continuity_workspace('periodic_working_polls', in_process_ro=True) as (root, c, client, task, thread):
                 self._until(
                     lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                     f'{label}: handoff_only at T=0 not observed',
@@ -1737,7 +1755,7 @@ class SwarmContinuityTests(unittest.TestCase):
         clock, timer = _make_fake_clock()
         with self.subTest(case='final_answer_after_working_polls'), \
                 patch('agy_native.time', timer), \
-                self.continuity_workspace('periodic_working_polls') as (root, c, client, task, thread):
+                self.continuity_workspace('periodic_working_polls', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
             )
@@ -1758,7 +1776,7 @@ class SwarmContinuityTests(unittest.TestCase):
             with self.subTest(case=f'worker_terminal_{term_status}_grace'), \
                     patch.dict(os.environ, {'SWARM_TEST_TERMINAL_STATUS': term_status}), \
                     patch('agy_native.time', timer), \
-                    self.continuity_workspace('terminal_status_progress') as (root, c, client, task, thread):
+                    self.continuity_workspace('terminal_status_progress', in_process_ro=True) as (root, c, client, task, thread):
                 self._until(
                     lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                 )
@@ -1791,7 +1809,7 @@ class SwarmContinuityTests(unittest.TestCase):
             with self.subTest(case=f'worker_terminal_{term_status}_final_at_180'), \
                     patch.dict(os.environ, {'SWARM_TEST_TERMINAL_STATUS': term_status}), \
                     patch('agy_native.time', timer), \
-                    self.continuity_workspace('terminal_status_progress') as (root, c, client, task, thread):
+                    self.continuity_workspace('terminal_status_progress', in_process_ro=True) as (root, c, client, task, thread):
                 self._until(
                     lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                 )
@@ -1818,7 +1836,7 @@ class SwarmContinuityTests(unittest.TestCase):
         clock, timer = _make_fake_clock()
         with self.subTest(case='interim_public_text_refreshes_grace'), \
                 patch('agy_native.time', timer), \
-                self.continuity_workspace('interim_public_text') as (root, c, client, task, thread):
+                self.continuity_workspace('interim_public_text', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
             )
@@ -1848,7 +1866,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertEqual(c.status(client, task['id'])['state'], 'running')
 
     def test_completed_and_closed_clear_response_pending_reason(self):
-        with self.continuity_workspace('multiline_wait') as (root, c, client, task, thread):
+        with self.continuity_workspace('multiline_wait', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: (c.status(client, task['id']).get('native_observation') or {}).get('response_pending_reason') == 'native_handoff_only',
             )
@@ -1874,7 +1892,7 @@ class SwarmContinuityTests(unittest.TestCase):
         for outcome in ('rpc_error', 'non_end_turn'):
             with self.subTest(outcome=outcome), patch.dict(
                 os.environ, {'SWARM_TEST_DIALOGUE_OUTCOME': outcome}
-            ), self.continuity_workspace('dialogue_inflight_outcome') as (root, c, client, task, thread):
+            ), self.continuity_workspace('dialogue_inflight_outcome', in_process_ro=True) as (root, c, client, task, thread):
                 self._until(
                     lambda: (c.status(client, task['id']).get('native_observation') or {}).get('response_pending_reason') == 'native_handoff_only',
                 )
@@ -1908,7 +1926,7 @@ class SwarmContinuityTests(unittest.TestCase):
                 self.assertIsNone(rec_final['diagnostic']['native_diagnostic']['response_pending_reason'])
 
     def test_cancelled_and_closed_clear_response_pending_reason(self):
-        with self.continuity_workspace('cancel_while_waiting') as (root, c, client, task, thread):
+        with self.continuity_workspace('cancel_while_waiting', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: (c.status(client, task['id']).get('native_observation') or {}).get('response_pending_reason') == 'native_handoff_only',
             )
@@ -2031,7 +2049,7 @@ class SwarmContinuityTests(unittest.TestCase):
         clock, timer = _make_fake_clock()
         with patch.dict(os.environ, {'CALL_CLI_HANDOFF_CEILING': '200', 'SWARM_TEST_TERMINAL_STATUS': 'completed'}), \
                 patch('agy_native.time', timer), \
-                self.continuity_workspace('terminal_status_progress') as (root, c, client, task, thread):
+                self.continuity_workspace('terminal_status_progress', in_process_ro=True) as (root, c, client, task, thread):
             self._until(
                 lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
             )
