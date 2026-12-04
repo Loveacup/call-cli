@@ -2348,10 +2348,14 @@ def run_native(store, task, emit, policy):
                     raise ProtocolError('AGY reported a fatal execution error; outcome unknown, no automatic replay')
                 owner.drain_pending(check_cancel=check_cancel)
                 if owner.pending_drained:
+                    # Keep the reconciled checkpoint: the next round may exit before a successful load.
+                    _persist_observation()
                     continue
                 blockers = obs_payload['question_blockers']
                 signature = tuple(b['interaction_seq'] for b in blockers)
                 if signature and signature != blocker_notice:
+                    # Persist first: the notice is only actionable once the blocker is readable (bridge dialogue admission).
+                    _persist_observation()
                     public_emit('stage', 'Native question fragment incomplete; observe this owner for a complete boundary, '
                         'or explicitly dialogue/cancel after review. Completion remains blocked; no partial question published.',
                         interaction_seq=signature[0], notice_kind='incomplete_question', question_blockers=blockers)
