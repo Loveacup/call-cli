@@ -1261,6 +1261,7 @@ def _classify_swarm_slice(entries, text, *, wake_post_tool_ids=(), after_prior_h
     return dict(
         interim=interim,
         has_unresolved_handoff=has_unresolved_handoff,
+        has_fresh_working_status=has_fresh_working_status,
         has_fresh_terminal_status=has_fresh_terminal_status,
     )
 
@@ -1745,6 +1746,7 @@ def run_native(store, task, emit, policy):
             applied_handoff_ids = set()
             applied_status_ids = set()
             swarm_handoff_observed = False
+            workers_fresh = False
             # A completed handoff RPC and its foreground acknowledgement are not
             # the delegated result. Only later public output can supply that result.
             handoff_names = _TEAMWORK_HANDOFF_NAMES
@@ -1764,8 +1766,10 @@ def run_native(store, task, emit, policy):
                         swarm_handoff_observed = True
                     elif fg_slice['has_fresh_terminal_status']:
                         swarm_handoff_observed = False
+                    workers_fresh = fg_slice['has_fresh_working_status']
                     response_floor = previous_public if fg_slice['interim'] else []
                 else:
+                    workers_fresh = False
                     response_floor = []
                 for e in previous_public:
                     tid = e.get('toolCallId')
@@ -2394,8 +2398,10 @@ def run_native(store, task, emit, policy):
                                 swarm_handoff_observed = True
                             elif d_slice['has_fresh_terminal_status']:
                                 swarm_handoff_observed = False
+                            workers_fresh = d_slice['has_fresh_working_status']
                             response_floor = dialogue_public if d_slice['interim'] else []
                         else:
+                            workers_fresh = False
                             response_floor = []
                         for e in dialogue_public:
                             tid = e.get('toolCallId')
@@ -2472,6 +2478,7 @@ def run_native(store, task, emit, policy):
                             swarm_handoff_observed = True
                         elif load_slice['has_fresh_terminal_status']:
                             swarm_handoff_observed = False
+                        workers_fresh = load_slice['has_fresh_working_status']
                         for e in response_history:
                             tid = e.get('toolCallId')
                             if not tid:
@@ -2487,6 +2494,19 @@ def run_native(store, task, emit, policy):
                             live_interaction_answers[current_interaction] = ''
                             live_wire_answers_by_seq[current_interaction] = []
                             response_history = []
+                    elif not pending_question(slice_dec):
+                        status_only = _classify_swarm_slice(
+                            response_history, '',
+                            wake_post_tool_ids=wake_post_tool_ids,
+                            after_prior_handoff=swarm_handoff_observed,
+                            exclude_handoff_ids=applied_handoff_ids,
+                            exclude_status_ids=applied_status_ids,
+                            allow_empty_handoff_hold=False,
+                        )
+                        if status_only['has_fresh_working_status']:
+                            workers_fresh = True
+                        elif status_only['has_fresh_terminal_status']:
+                            workers_fresh = False
                 #   Settlement: build the result decoder, decide whether the turn is finished, and
                 #   extract the answer. Branches that find the turn still blocked loop round again.
                 result_decoder = EventDecoder()
@@ -2541,7 +2561,7 @@ def run_native(store, task, emit, policy):
                                           else 'native_handoff_only')
                         observation['response_pending_reason'] = pending_reason
                         store.update(task['id'],native_observation=observation)
-                        if not handoff_announced:
+                        if not handoff_announced and not workers_fresh:
                             handoff_announced = True
                             # Nobody watches the event stream: a quiet notice stays invisible and the
                             # turn waits for days. Announce the required action once, loudly, then

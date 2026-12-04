@@ -12,6 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 from collab import Collaboration
+from agy_native import _classify_swarm_slice
 from runner import run_task
 
 class SwarmThinTests(unittest.TestCase):
@@ -204,6 +205,25 @@ class SwarmThinTests(unittest.TestCase):
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'running')
             self.assertNotIn('native_result',status)
+
+    def test_classify_swarm_slice_exposes_has_fresh_working_status(self):
+        add_tool=dict(sessionUpdate='tool_call',toolCallId='a1',title='swarm',kind='other',status='completed',swarm=dict(action='add',name='worker-1'))
+        working_status=dict(sessionUpdate='tool_call',toolCallId='s1',title='swarm',kind='other',status='completed',swarm=dict(action='status'),native_work_pending=True)
+        terminal_status=dict(sessionUpdate='tool_call',toolCallId='s2',title='swarm',kind='other',status='completed',swarm=dict(action='status'),native_work_pending=False)
+        self.assertIs(_classify_swarm_slice([add_tool,working_status],'Run /swarm board')['has_fresh_working_status'],True)
+        self.assertIs(_classify_swarm_slice([add_tool],'Run /swarm board')['has_fresh_working_status'],False)
+        self.assertIs(_classify_swarm_slice([add_tool,working_status,terminal_status],'Run /swarm board')['has_fresh_working_status'],False)
+
+    def test_working_status_suppresses_handoff_action_notice(self):
+        with self.workspace('board-working') as (root,c,client,task,thread):
+            deadline=time.monotonic()+4
+            while c.status(client,task['id']).get('native_observation',{}).get('response_pending_reason')!='native_handoff_only' and time.monotonic()<deadline:
+                time.sleep(.01)
+            self.assertEqual(c.status(client,task['id']).get('native_observation',{}).get('response_pending_reason'),'native_handoff_only')
+            time.sleep(.25)
+            notices=[e for e in c.events(client,task['id']) if e.get('needs_coordinator_action')]
+            self.assertEqual(notices,[],'needs_coordinator_action must not fire while worker status is working')
+            self.assertEqual(c.status(client,task['id'])['state'],'running')
 
     def test_normal_final_answer_may_mention_board_instruction(self):
         with self.workspace('final-board-mention') as (root,c,client,task,thread):
@@ -535,6 +555,55 @@ _CONTINUITY_FAKE_AGY = textwrap.dedent("""\
                         'content': {'type': 'text', 'text': '\\u26a0 Agent execution terminated due to error.\\n'},
                     })
                     sess['phase'] = 1
+                elif mode == 'handoff_working_toggle':
+                    if phase == 0 and (root / 'release_wakeup_1').exists():
+                        sess['history'].extend([
+                            {
+                                'sessionUpdate': 'tool_call',
+                                'toolCallId': 'hop1-read-board',
+                                'name': 'read_board',
+                                'kind': 'other',
+                                'status': 'completed',
+                            },
+                            {
+                                'sessionUpdate': 'tool_call',
+                                'toolCallId': 'hop1-status-working',
+                                'name': 'swarm',
+                                'kind': 'other',
+                                'status': 'completed',
+                                'rawInput': {'action': 'status'},
+                                'rawOutput': {'workers': [{'name': 'left', 'status': 'working'}]},
+                            },
+                            {
+                                'sessionUpdate': 'agent_message_chunk',
+                                'content': {
+                                    'type': 'text',
+                                    'text': (
+                                        'Left is still working.\\n'
+                                        'Run /swarm board (default shortcut ctrl+b) to open the live board.\\n'
+                                    ),
+                                },
+                            },
+                        ])
+                        sess['phase'] = 1
+                    elif phase == 1 and (root / 'release_wakeup_2').exists():
+                        sess['history'].extend([
+                            {
+                                'sessionUpdate': 'tool_call',
+                                'toolCallId': 'hop2-read-board',
+                                'name': 'read_board',
+                                'kind': 'other',
+                                'status': 'completed',
+                            },
+                            {
+                                'sessionUpdate': 'agent_message_chunk',
+                                'content': {
+                                    'type': 'text',
+                                    'text': 'Run /swarm board (default shortcut ctrl+b) to open the live board.\\n',
+                                },
+                            },
+                        ])
+                        sess['phase'] = 2
             save_state(st)
             for item in sess['history']:
                 emit_update(sid, item)
@@ -706,6 +775,41 @@ _CONTINUITY_FAKE_AGY = textwrap.dedent("""\
                             },
                         },
                     ]
+                elif mode == 'handoff_working_toggle':
+                    events = [
+                        {
+                            'sessionUpdate': 'user_message_chunk',
+                            'content': {'type': 'text', 'text': body},
+                        },
+                        {
+                            'sessionUpdate': 'tool_call',
+                            'toolCallId': 'call_add_left',
+                            'name': 'swarm',
+                            'kind': 'other',
+                            'status': 'completed',
+                            'rawInput': {'action': 'add', 'name': 'left'},
+                        },
+                    ]
+                    if os.environ.get('SWARM_TEST_WITH_WORKING_STATUS') == '1':
+                        events.append({
+                            'sessionUpdate': 'tool_call',
+                            'toolCallId': 'call_status_working',
+                            'name': 'swarm',
+                            'kind': 'other',
+                            'status': 'completed',
+                            'rawInput': {'action': 'status'},
+                            'rawOutput': {'workers': [{'name': 'left', 'status': 'working'}]},
+                        })
+                    events.append({
+                        'sessionUpdate': 'agent_message_chunk',
+                        'content': {
+                            'type': 'text',
+                            'text': (
+                                'Launched left; waiting on board.\\n'
+                                'Run /swarm board (default shortcut ctrl+b) to open the live board.\\n'
+                            ),
+                        },
+                    })
                 else:
                     fg_text = (
                         '已启动 left 处理任务。\\n'
@@ -1152,3 +1256,52 @@ class SwarmContinuityTests(unittest.TestCase):
                 else:
                     self.assertNotIn('native_cleanup', status)
                     self.assertEqual(c.close(client, task['id'])['state'], 'unknown')
+
+    def test_handoff_action_notice_suppressed_while_workers_fresh_and_fires_once_when_quiet(self):
+        with self.subTest(with_working_status=True), patch.dict(
+            os.environ, SWARM_TEST_WITH_WORKING_STATUS='1'
+        ), self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
+            self._until(
+                lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
+            )
+            time.sleep(0.25)
+            self.assertEqual(
+                [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                [],
+                'needs_coordinator_action must not fire at T=0 while worker status is working',
+            )
+
+            (root / 'release_wakeup_1').touch()
+            self._until(
+                lambda: any('Left is still working.' in e['text'] for e in c.events(client, task['id']) if e['kind'] == 'answer'),
+            )
+            time.sleep(0.25)
+            self.assertEqual(
+                [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                [],
+                'needs_coordinator_action must remain suppressed when wakeup slice reports fresh working status',
+            )
+
+            (root / 'release_wakeup_2').touch()
+            self._until(
+                lambda: any(e.get('needs_coordinator_action') for e in c.events(client, task['id'])),
+                'quiet handoff did not emit needs_coordinator_action',
+            )
+            time.sleep(0.25)
+            notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+            self.assertEqual(len(notices), 1)
+            self.assertIs(notices[0]['needs_coordinator_action'], True)
+            self.assertEqual(c.status(client, task['id'])['state'], 'running')
+
+        with self.subTest(with_working_status=False), patch.dict(
+            os.environ, SWARM_TEST_WITH_WORKING_STATUS='0'
+        ), self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
+            self._until(
+                lambda: any(e.get('needs_coordinator_action') for e in c.events(client, task['id'])),
+                'handoff without working status did not emit needs_coordinator_action',
+            )
+            time.sleep(0.25)
+            notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+            self.assertEqual(len(notices), 1)
+            self.assertIs(notices[0]['needs_coordinator_action'], True)
+            self.assertEqual(c.status(client, task['id'])['state'], 'running')
