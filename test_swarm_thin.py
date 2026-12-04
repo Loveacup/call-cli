@@ -187,14 +187,23 @@ class SwarmThinTests(unittest.TestCase):
                 self.assertEqual(c.status(client,task['id'])['state'],'completed')
                 self.assertEqual((root/'result.txt').read_text(),'revised')
 
-    def test_handoff_only_turn_settles_hold_when_no_public_answer_arrives(self):
-        with patch.dict(os.environ,CALLCLI_HANDOFF_WAIT_S='1'):
-            with self.workspace('board-only') as (root,c,client,task,thread):
-                thread.join(8)
-                self.assertFalse(thread.is_alive(),'handoff-only turn waited forever although no public answer could arrive')
-                status=c.status(client,task['id'])
-                self.assertEqual(status['state'],'unknown')
-                self.assertNotIn('native_result',status)
+    def test_handoff_only_announces_required_action_once_and_keeps_waiting(self):
+        with self.workspace('board-only') as (root,c,client,task,thread):
+            deadline=time.monotonic()+4
+            notices=[]
+            while time.monotonic()<deadline:
+                notices=[e for e in c.events(client,task['id'])
+                         if 'waiting for your input' in (e.get('text') or '')]
+                if notices: break
+                time.sleep(.01)
+            self.assertTrue(notices,'handoff must announce the required coordinator action')
+            time.sleep(.3)
+            notices=[e for e in c.events(client,task['id'])
+                     if 'waiting for your input' in (e.get('text') or '')]
+            self.assertEqual(len(notices),1,'the announcement must be one-shot, not repeated')
+            status=c.status(client,task['id'])
+            self.assertEqual(status['state'],'running')
+            self.assertNotIn('native_result',status)
 
     def test_normal_final_answer_may_mention_board_instruction(self):
         with self.workspace('final-board-mention') as (root,c,client,task,thread):

@@ -1687,11 +1687,7 @@ def run_native(store, task, emit, policy):
                     _note_tool_status(entry.get('toolCallId'), _safe_tool_status(entry), 0)
             started_at = last_notice = last_visible = time.monotonic()
             quiet_reviews = 0
-            # Delegated worker progress refreshes last_visible, so a swarm that ends its turn
-            # with navigation/handoff only can spin forever without ever going quiet. This clock
-            # ignores worker progress: it starts when the turn ends without a public answer.
-            handoff_since = None
-            handoff_wait = float(os.environ.get('CALLCLI_HANDOFF_WAIT_S', '900'))
+            handoff_announced = False
             def review():
                 nonlocal last_notice, quiet_reviews
                 now = time.monotonic()
@@ -2541,17 +2537,20 @@ def run_native(store, task, emit, policy):
                             )
                     if board_hint or handoff_only:
                         observation = store.get(task['id']).get('native_observation', {})
-                        observation['response_pending_reason'] = (
-                            'board_navigation_only' if board_hint else 'native_handoff_only')
+                        pending_reason = ('board_navigation_only' if board_hint
+                                          else 'native_handoff_only')
+                        observation['response_pending_reason'] = pending_reason
                         store.update(task['id'],native_observation=observation)
-                        now_h = time.monotonic()
-                        if handoff_since is None:
-                            handoff_since = now_h
-                        elif now_h - handoff_since >= handoff_wait:
-                            raise ProtocolError(
-                                'Native turn ended with handoff/navigation only and no public answer for '
-                                f'{int(now_h - handoff_since)}s; delegated progress does not complete a turn. '
-                                'Send a dialogue prompt for the final answer or cancel; retain HOLD')
+                        if not handoff_announced:
+                            handoff_announced = True
+                            # Nobody watches the event stream: a quiet notice stays invisible and the
+                            # turn waits for days. Announce the required action once, loudly, then
+                            # keep waiting without any timeout - the wait itself is legitimate.
+                            emit('stage',
+                                 'Native turn ended with no final public answer (handoff/navigation only). '
+                                 'It is waiting for your input: send a dialogue prompt for the final answer, '
+                                 'or cancel. No timeout will close it.',
+                                 pending_reason=pending_reason, needs_coordinator_action=True)
                         review()
                         owner.drain_pending(check_cancel=check_cancel)
                         time.sleep(.1)
