@@ -1809,3 +1809,99 @@ test('cross-language event delivery contract fixture drives real createAdapter p
     f.adapter.detach();
   }
 });
+
+test('needs_coordinator_action stages survive stage coalescing and text deduplication', async () => {
+  const actionText = 'Native turn ended with no final public answer (handoff/navigation only). It is waiting for your input: send a dialogue prompt for the final answer, or cancel. No timeout will close it.';
+  const f = fixture();
+  await f.adapter.execute({action: 'start', agent: 'agy', cwd: '/work', prompt: 's8-omp'}, f.ctx);
+
+  // (a) [action_notice (seq=23), later_stage (seq=24)] -> BOTH delivered in order.
+  f.setPacket({
+    task: {id: 'task-a', agent: 'agy', state: 'running', turn: 1},
+    events: [
+      {seq: 23, turn: 1, kind: 'stage', text: actionText, needs_coordinator_action: true, interaction_seq: 0, pending_reason: 'native_handoff_only'},
+      {seq: 24, turn: 1, kind: 'stage', text: 'Dialogue third claimed; not yet sent.'},
+    ],
+  });
+  await f.timers.shift()();
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual(JSON.parse(f.sent[0].message.content).events.map(e => e.seq), [23, 24]);
+
+  // (b) Subsequent identical-text action notices (seq=25, seq=26) -> BOTH delivered.
+  f.setPacket({
+    task: {id: 'task-a', agent: 'agy', state: 'running', turn: 1},
+    events: [{seq: 25, turn: 1, kind: 'stage', text: actionText, needs_coordinator_action: true, interaction_seq: 1}],
+  });
+  await f.timers.shift()();
+  assert.equal(f.sent.length, 2);
+  assert.deepEqual(JSON.parse(f.sent[1].message.content).events.map(e => e.seq), [25]);
+
+  f.setPacket({
+    task: {id: 'task-a', agent: 'agy', state: 'running', turn: 1},
+    events: [{seq: 26, turn: 1, kind: 'stage', text: actionText, needs_coordinator_action: true, interaction_seq: 2}],
+  });
+  await f.timers.shift()();
+  assert.equal(f.sent.length, 3);
+  assert.deepEqual(JSON.parse(f.sent[2].message.content).events.map(e => e.seq), [26]);
+
+  // (c) [normal_stage (seq=27, 'phase-x'), action_notice_a (seq=28), action_notice_b (seq=29)]
+  // delivers all three and sets track.lastStage to 'phase-x', so seq=30 ('phase-x') is suppressed.
+  f.setPacket({
+    task: {id: 'task-a', agent: 'agy', state: 'running', turn: 1},
+    events: [
+      {seq: 27, turn: 1, kind: 'stage', text: 'phase-x'},
+      {seq: 28, turn: 1, kind: 'stage', text: actionText, needs_coordinator_action: true, interaction_seq: 3},
+      {seq: 29, turn: 1, kind: 'stage', text: actionText, needs_coordinator_action: true, interaction_seq: 4},
+    ],
+  });
+  await f.timers.shift()();
+  assert.equal(f.sent.length, 4);
+  assert.deepEqual(JSON.parse(f.sent[3].message.content).events.map(e => e.seq), [27, 28, 29]);
+
+  f.setPacket({
+    task: {id: 'task-a', agent: 'agy', state: 'running', turn: 1},
+    events: [{seq: 30, turn: 1, kind: 'stage', text: 'phase-x'}],
+  });
+  await f.timers.shift()();
+  assert.equal(f.sent.length, 4, 'track.lastStage must remain phase-x and suppress repeated phase-x');
+
+  // Even after a normal stage with the same actionText, an action notice with actionText still delivers.
+  f.setPacket({
+    task: {id: 'task-a', agent: 'agy', state: 'running', turn: 1},
+    events: [{seq: 31, turn: 1, kind: 'stage', text: actionText}],
+  });
+  await f.timers.shift()();
+  assert.equal(f.sent.length, 5);
+  assert.deepEqual(JSON.parse(f.sent[4].message.content).events.map(e => e.seq), [31]);
+
+  f.setPacket({
+    task: {id: 'task-a', agent: 'agy', state: 'running', turn: 1},
+    events: [{seq: 32, turn: 1, kind: 'stage', text: actionText, needs_coordinator_action: true, interaction_seq: 5}],
+  });
+  await f.timers.shift()();
+  assert.equal(f.sent.length, 6);
+  assert.deepEqual(JSON.parse(f.sent[5].message.content).events.map(e => e.seq), [32]);
+  f.adapter.detach();
+
+  // (d) Normal stage with needs_coordinator_action: false obeys normal coalescing and deduplication.
+  const f2 = fixture();
+  await f2.adapter.execute({action: 'start', agent: 'agy', cwd: '/work', prompt: 's8-omp-false'}, f2.ctx);
+  f2.setPacket({
+    task: {id: 'task-a', agent: 'agy', state: 'running', turn: 1},
+    events: [
+      {seq: 1, turn: 1, kind: 'stage', text: 'normal-a', needs_coordinator_action: false},
+      {seq: 2, turn: 1, kind: 'stage', text: 'normal-b', needs_coordinator_action: false},
+    ],
+  });
+  await f2.timers.shift()();
+  assert.equal(f2.sent.length, 1);
+  assert.deepEqual(JSON.parse(f2.sent[0].message.content).events.map(e => e.seq), [2]);
+
+  f2.setPacket({
+    task: {id: 'task-a', agent: 'agy', state: 'running', turn: 1},
+    events: [{seq: 3, turn: 1, kind: 'stage', text: 'normal-b', needs_coordinator_action: false}],
+  });
+  await f2.timers.shift()();
+  assert.equal(f2.sent.length, 1, 'repeated normal stage with needs_coordinator_action: false must be suppressed');
+  f2.adapter.detach();
+});

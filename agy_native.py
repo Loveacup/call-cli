@@ -74,6 +74,7 @@ pending_question,
 snapshot,
 snapshot_tolerant)
 import json
+import math
 import re
 import os
 import selectors
@@ -101,6 +102,35 @@ COMMAND_ADVERTISE_SETTLE_TIMEOUT = 0.5
 # A turn that shows no visible progress for this many consecutive review windows is
 # declared stalled rather than poked forever; see review() below.
 MAX_QUIET_REVIEWS = 3
+
+
+def _parse_handoff_grace(raw, default=120.0):
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = float(raw)
+    except ValueError:
+        return default
+    return val if math.isfinite(val) and val >= 0 else default
+
+
+def _read_handoff_window(env_name, fallback):
+    raw = os.environ.get(env_name)
+    if raw is not None and raw.strip():
+        return _parse_handoff_grace(raw, float(fallback))
+    return float(fallback)
+
+
+HANDOFF_GRACE = _parse_handoff_grace(os.environ.get('CALL_CLI_HANDOFF_GRACE'), 120.0)
+HANDOFF_CEILING = _parse_handoff_grace(os.environ.get('CALL_CLI_HANDOFF_CEILING'), 600.0)
+
+
+def _handoff_grace():
+    return _read_handoff_window('CALL_CLI_HANDOFF_GRACE', HANDOFF_GRACE)
+
+
+def _handoff_ceiling():
+    return _read_handoff_window('CALL_CLI_HANDOFF_CEILING', HANDOFF_CEILING)
 
 
 
@@ -744,7 +774,7 @@ class NativeOwner:
 _TEAMWORK_HANDOFF_NAMES = frozenset({'invoke_subagent', 'send_message', 'ask_question'})
 _SWARM_COORDINATION_TOOLS = frozenset({'swarm', 'read_board', 'post_message', 'swarm_wait'})
 _SWARM_PENDING_WORKER_STATES = frozenset({'working', 'running', 'pending', 'in_progress'})
-_SWARM_TERMINAL_WORKER_STATES = frozenset({'completed', 'killed'})
+_SWARM_TERMINAL_WORKER_STATES = frozenset({'completed', 'killed', 'failed'})
 _SWARM_CHANNEL_NAME_RE = re.compile(r'^[a-z][a-z0-9-]{0,23}$')
 _SWARM_RESERVED_CHANNELS = frozenset({'main', 'all', 'here'})
 
@@ -1261,6 +1291,7 @@ def _classify_swarm_slice(entries, text, *, wake_post_tool_ids=(), after_prior_h
     return dict(
         interim=interim,
         has_unresolved_handoff=has_unresolved_handoff,
+        has_fresh_working_status=has_fresh_working_status,
         has_fresh_terminal_status=has_fresh_terminal_status,
     )
 
@@ -1688,6 +1719,15 @@ def run_native(store, task, emit, policy):
             started_at = last_notice = last_visible = time.monotonic()
             quiet_reviews = 0
             handoff_announced = False
+            handoff_first_seen = None
+            last_progress_at = None
+            def _note_handoff_progress():
+                """Anchor initial handoff timestamp once and advance semantic progress."""
+                nonlocal handoff_first_seen, last_progress_at
+                now_m = time.monotonic()
+                if handoff_first_seen is None:
+                    handoff_first_seen = now_m
+                last_progress_at = now_m
             def review():
                 nonlocal last_notice, quiet_reviews
                 now = time.monotonic()
@@ -1744,7 +1784,9 @@ def run_native(store, task, emit, policy):
             _harvest_post_message_wake_ids(live_updates, previous_public, wake_post_tool_ids)
             applied_handoff_ids = set()
             applied_status_ids = set()
+            grace_refreshed_status_ids = set()
             swarm_handoff_observed = False
+            workers_fresh = False
             # A completed handoff RPC and its foreground acknowledgement are not
             # the delegated result. Only later public output can supply that result.
             handoff_names = _TEAMWORK_HANDOFF_NAMES
@@ -1764,8 +1806,12 @@ def run_native(store, task, emit, policy):
                         swarm_handoff_observed = True
                     elif fg_slice['has_fresh_terminal_status']:
                         swarm_handoff_observed = False
+                    workers_fresh = fg_slice['has_fresh_working_status']
+                    if workers_fresh:
+                        _note_handoff_progress()
                     response_floor = previous_public if fg_slice['interim'] else []
                 else:
+                    workers_fresh = False
                     response_floor = []
                 for e in previous_public:
                     tid = e.get('toolCallId')
@@ -1775,6 +1821,7 @@ def run_native(store, task, emit, policy):
                         applied_handoff_ids.add(tid)
                     elif _is_completed_swarm_status(e):
                         applied_status_ids.add(tid)
+                        grace_refreshed_status_ids.add(tid)
             else:
                 response_floor = []
             if response_floor:
@@ -2282,23 +2329,37 @@ def run_native(store, task, emit, policy):
                 hist_diag_val = getattr(owner, 'last_history_diagnostic', None) or prior_obs.get('history_diagnostic')
                 if hist_diag_val is not None:
                     obs_payload['history_diagnostic'] = hist_diag_val
-                # Persist only reconciled successful loads, never partial RPC updates.
-                store.update(task['id'], native_snapshot=[e for e in effective_history if e['sessionUpdate'] != 'user_message_chunk'],
-                    native_permission_decisions=owner.permission_decisions,
-                    native_observation=obs_payload)
-                blockers = store.get(task['id'])['native_observation']['question_blockers']
+                obs_persisted = False
+                def _persist_observation():
+                    nonlocal obs_persisted
+                    if obs_persisted:
+                        return
+                    obs_persisted = True
+                    # Persist only reconciled successful loads, never partial RPC updates.
+                    store.update(
+                        task['id'],
+                        native_snapshot=[e for e in effective_history if e['sessionUpdate'] != 'user_message_chunk'],
+                        native_permission_decisions=owner.permission_decisions,
+                        native_observation=obs_payload,
+                    )
+                current_text = '\n'.join(e['content']['text'] for e in turn_history if e['sessionUpdate'] == 'agent_message_chunk')
+                if getattr(owner, 'fatal_observed', False) or _has_completed_fatal_line(turn_history) or fatal_error(current_text):
+                    _persist_observation()
+                    raise ProtocolError('AGY reported a fatal execution error; outcome unknown, no automatic replay')
+                owner.drain_pending(check_cancel=check_cancel)
+                if owner.pending_drained:
+                    # Keep the reconciled checkpoint: the next round may exit before a successful load.
+                    _persist_observation()
+                    continue
+                blockers = obs_payload['question_blockers']
                 signature = tuple(b['interaction_seq'] for b in blockers)
                 if signature and signature != blocker_notice:
+                    # Persist first: the notice is only actionable once the blocker is readable (bridge dialogue admission).
+                    _persist_observation()
                     public_emit('stage', 'Native question fragment incomplete; observe this owner for a complete boundary, '
                         'or explicitly dialogue/cancel after review. Completion remains blocked; no partial question published.',
                         interaction_seq=signature[0], notice_kind='incomplete_question', question_blockers=blockers)
                 blocker_notice = signature
-                current_text = '\n'.join(e['content']['text'] for e in turn_history if e['sessionUpdate'] == 'agent_message_chunk')
-                if getattr(owner, 'fatal_observed', False) or _has_completed_fatal_line(turn_history) or fatal_error(current_text):
-                    raise ProtocolError('AGY reported a fatal execution error; outcome unknown, no automatic replay')
-                owner.drain_pending(check_cancel=check_cancel)
-                if owner.pending_drained:
-                    continue
                 #   Dialogue claim: apply any pending operator intervention against the live turn.
                 entry = store.native_dialogue_claim(*binding)
                 if entry is not None:
@@ -2306,6 +2367,7 @@ def run_native(store, task, emit, policy):
                         # An explicit input is not evidence that a background tail finished.
                         index = len(history)-1
                         if index < 0 or history[index]['sessionUpdate'] != 'agent_message_chunk':
+                            _persist_observation()
                             raise ProtocolError('Deferred question location ambiguous; retain HOLD and inspect current interaction')
                         deferred = EventDecoder()
                         deferred.pending, deferred.pending_overflow = decoder.pending, decoder.pending_overflow
@@ -2319,6 +2381,11 @@ def run_native(store, task, emit, policy):
                     pre_dialogue_history = list(history)
                     prev_interaction = current_interaction
                     current_interaction = entry['interaction_seq']
+                    handoff_announced = False
+                    handoff_first_seen = None
+                    last_progress_at = None
+                    workers_fresh = False
+                    _persist_observation()
                     dialogue_live = []
                     def publish_dialogue(update):
                         nonlocal last_visible, quiet_reviews
@@ -2394,8 +2461,12 @@ def run_native(store, task, emit, policy):
                                 swarm_handoff_observed = True
                             elif d_slice['has_fresh_terminal_status']:
                                 swarm_handoff_observed = False
+                            workers_fresh = d_slice['has_fresh_working_status']
+                            if workers_fresh:
+                                _note_handoff_progress()
                             response_floor = dialogue_public if d_slice['interim'] else []
                         else:
+                            workers_fresh = False
                             response_floor = []
                         for e in dialogue_public:
                             tid = e.get('toolCallId')
@@ -2405,6 +2476,7 @@ def run_native(store, task, emit, policy):
                                 applied_handoff_ids.add(tid)
                             elif _is_completed_swarm_status(e):
                                 applied_status_ids.add(tid)
+                                grace_refreshed_status_ids.add(tid)
                     else:
                         response_floor = []
                     if response_floor:
@@ -2436,6 +2508,7 @@ def run_native(store, task, emit, policy):
                         response_history = []
                 if mode == 'teamwork' and any(_is_handoff_tool(e, 'teamwork') for e in fresh):
                     response_floor = response_history
+                    _note_handoff_progress()
                 full_response_history = response_history
                 if response_floor:
                     try:
@@ -2443,6 +2516,7 @@ def run_native(store, task, emit, policy):
                             call_site='response_floor_replay', interaction_seq=current_interaction)
                     except ProtocolError:
                         if not getattr(owner, 'history_degraded', False):
+                            _persist_observation()
                             raise
                         last_handoff = max(
                             (i for i, e in enumerate(response_history)
@@ -2472,6 +2546,12 @@ def run_native(store, task, emit, policy):
                             swarm_handoff_observed = True
                         elif load_slice['has_fresh_terminal_status']:
                             swarm_handoff_observed = False
+                        workers_fresh = load_slice['has_fresh_working_status']
+                        if (workers_fresh
+                                or load_slice['has_fresh_terminal_status']
+                                or load_slice['has_unresolved_handoff']
+                                or (load_slice['interim'] and not is_board_navigation_only(slice_ans))):
+                            _note_handoff_progress()
                         for e in response_history:
                             tid = e.get('toolCallId')
                             if not tid:
@@ -2480,6 +2560,7 @@ def run_native(store, task, emit, policy):
                                 applied_handoff_ids.add(tid)
                             elif _is_completed_swarm_status(e):
                                 applied_status_ids.add(tid)
+                                grace_refreshed_status_ids.add(tid)
                         if load_slice['interim']:
                             response_floor = [
                                 e for e in full_response_history if e.get('sessionUpdate') != 'user_message_chunk'
@@ -2487,12 +2568,42 @@ def run_native(store, task, emit, policy):
                             live_interaction_answers[current_interaction] = ''
                             live_wire_answers_by_seq[current_interaction] = []
                             response_history = []
+                    elif not pending_question(slice_dec):
+                        status_only = _classify_swarm_slice(
+                            response_history, '',
+                            wake_post_tool_ids=wake_post_tool_ids,
+                            after_prior_handoff=swarm_handoff_observed,
+                            exclude_handoff_ids=applied_handoff_ids,
+                            exclude_status_ids=applied_status_ids,
+                            allow_empty_handoff_hold=False,
+                        )
+                        status_predicate = None
+                        if status_only['has_fresh_working_status']:
+                            workers_fresh = True
+                            status_predicate = (
+                                lambda e: _is_completed_swarm_status(e)
+                                and e.get('native_work_pending') is True
+                            )
+                        elif status_only['has_fresh_terminal_status']:
+                            workers_fresh = False
+                            status_predicate = _is_positive_terminal_swarm_status
+                        if status_predicate is not None:
+                            base_idx = len(full_response_history) - len(response_history)
+                            fresh_keys = {
+                                e.get('toolCallId') or ('_pos', current_interaction, base_idx + idx)
+                                for idx, e in enumerate(response_history)
+                                if status_predicate(e) and e.get('toolCallId') not in applied_status_ids
+                            }
+                            if fresh_keys - grace_refreshed_status_ids:
+                                grace_refreshed_status_ids.update(fresh_keys)
+                                _note_handoff_progress()
                 #   Settlement: build the result decoder, decide whether the turn is finished, and
                 #   extract the answer. Branches that find the turn still blocked loop round again.
                 result_decoder = EventDecoder()
                 for item in response_history:
                     result_decoder.feed(dict(params=dict(update=item)))
                 if not turn_history and not decoder.final_answer.strip() and not live_interaction_answers.get(current_interaction, '').strip():
+                    _persist_observation()
                     raise ProtocolError('Native response has no final answer; outcome unknown')
                 if (not active and not getattr(owner, 'fatal_observed', False)
                         and not pending_question(decoder) and not pending_question(result_decoder)
@@ -2519,11 +2630,11 @@ def run_native(store, task, emit, policy):
                     # This native response is navigation/progress, not the requested result.
                     board_hint = is_board_navigation_only(result_decoder.final_answer)
                     handoff_only = bool(response_floor) and not result_decoder.final_answer.strip()
+                    has_delegation = any(
+                        e.get('sessionUpdate') == 'tool_call' and e.get('title') in ({'swarm'} | handoff_names)
+                        for e in turn_history
+                    )
                     if not resumed_boundary_confirmed:
-                        has_delegation = any(
-                            e.get('sessionUpdate') == 'tool_call' and e.get('title') in ({'swarm'} | handoff_names)
-                            for e in turn_history
-                        )
                         result_decoder.stop_reason = 'end_turn'
                         diag_note = outcome_note(result_decoder, 0, 'completed')
                         if (
@@ -2531,31 +2642,67 @@ def run_native(store, task, emit, policy):
                             or diag_note
                             or (not has_delegation and (board_hint or handoff_only or not result_decoder.final_answer.strip()))
                         ):
+                            _persist_observation()
                             raise ProtocolError(
                                 diag_note or 'Native resumed turn boundary missing; reconciliation required',
                                 history_diagnostic=owner.last_history_diagnostic,
                             )
                     if board_hint or handoff_only:
-                        observation = store.get(task['id']).get('native_observation', {})
+                        grace_now = time.monotonic()
+                        if handoff_first_seen is None:
+                            handoff_first_seen = grace_now
+                        if last_progress_at is None:
+                            last_progress_at = handoff_first_seen
                         pending_reason = ('board_navigation_only' if board_hint
                                           else 'native_handoff_only')
-                        observation['response_pending_reason'] = pending_reason
-                        store.update(task['id'],native_observation=observation)
-                        if not handoff_announced:
+                        obs_payload['response_pending_reason'] = pending_reason
+                        _persist_observation()
+                        delegated = (
+                            has_delegation
+                            or workers_fresh
+                            or any(
+                                _is_handoff_tool(e, mode, wake_post_tool_ids=wake_post_tool_ids)
+                                for e in (*full_response_history, *response_floor)
+                            )
+                        )
+                        grace_expired = (grace_now - last_progress_at >= _handoff_grace())
+                        ceiling_expired = (grace_now - handoff_first_seen >= _handoff_ceiling())
+                        if not handoff_announced and (not delegated or grace_expired or ceiling_expired):
                             handoff_announced = True
-                            # Nobody watches the event stream: a quiet notice stays invisible and the
-                            # turn waits for days. Announce the required action once, loudly, then
-                            # keep waiting without any timeout - the wait itself is legitimate.
-                            emit('stage',
-                                 'Native turn ended with no final public answer (handoff/navigation only). '
-                                 'It is waiting for your input: send a dialogue prompt for the final answer, '
-                                 'or cancel. No timeout will close it.',
-                                 pending_reason=pending_reason, needs_coordinator_action=True)
+                            if workers_fresh and ceiling_expired and not grace_expired:
+                                elapsed_handoff = int(grace_now - handoff_first_seen)
+                                notice_text = (
+                                    f'Native turn has no final public answer yet ({elapsed_handoff}s since handoff), '
+                                    'while delegated workers are still running. '
+                                    'Inspect the task or wait for completion, send a dialogue prompt, or cancel. '
+                                    'No timeout will close it.'
+                                )
+                            elif delegated and ceiling_expired and not grace_expired:
+                                elapsed_handoff = int(grace_now - handoff_first_seen)
+                                notice_text = (
+                                    f'Native turn has no final public answer yet ({elapsed_handoff}s since handoff); '
+                                    'prior delegation was observed, with no active worker currently confirmed running. '
+                                    'Inspect the task, send a dialogue prompt for the final answer, or cancel. '
+                                    'No timeout will close it.'
+                                )
+                            else:
+                                # Nobody watches the event stream: a quiet notice stays invisible and the
+                                # turn waits for days. Announce the required action once, loudly, then
+                                # keep waiting without any timeout - the wait itself is legitimate.
+                                notice_text = (
+                                    'Native turn ended with no final public answer (handoff/navigation only). '
+                                    'It is waiting for your input: send a dialogue prompt for the final answer, '
+                                    'or cancel. No timeout will close it.'
+                                )
+                            emit('stage', notice_text,
+                                 pending_reason=pending_reason, notice_kind='handoff_action',
+                                 needs_coordinator_action=True)
                         review()
                         owner.drain_pending(check_cancel=check_cancel)
                         time.sleep(.1)
                         continue
                     if not result_decoder.final_answer.strip():
+                        _persist_observation()
                         review()
                         owner.drain_pending(check_cancel=check_cancel)
                         time.sleep(.1)
@@ -2586,20 +2733,18 @@ def run_native(store, task, emit, policy):
                                 interaction_seq=deferred['interaction_seq'])
                     if deferred_questions:
                         if deferred_cleared:
-                            observation = dict(current.get('native_observation') or {})
-                            observation['question_blockers'] = [
+                            obs_payload['question_blockers'] = [
                                 dict(interaction_seq=d['interaction_seq'], reason='incomplete_question',
                                      available_actions=['observe', 'dialogue', 'cancel'], blocks_completion=True)
                                 for d in deferred_questions
                             ]
-                            store.update(task['id'], native_observation=observation)
+                        _persist_observation()
                         review()
                         owner.drain_pending(check_cancel=check_cancel)
                         time.sleep(.1)
                         continue
-                    observation = current['native_observation']
-                    observation['question_blockers'] = []
-                    store.update(task['id'], native_observation=observation)
+                    obs_payload['question_blockers'] = []
+                    _persist_observation()
                     for kind,text in decoder.finish():
                         emit(kind,text)
                     if not store.native_input_seal(*binding, current_interaction):
@@ -2624,6 +2769,7 @@ def run_native(store, task, emit, policy):
                     store.update(task['id'],native_phase='settled',native_workers='unobserved')
                     settled_result = TurnResult(state, 0, 'end_turn', note)
                     return settled_result
+                _persist_observation()
                 #   Review and drain: hand the turn back, then let the owner flush what is queued.
                 review()
                 # Observation interval, never an execution deadline or generation prompt.
@@ -2638,7 +2784,8 @@ def run_native(store, task, emit, policy):
     except (ProtocolError, OSError) as exc:
         abnormal_exit = True
         if 'deferred_questions' in locals() and deferred_questions:
-            observation = store.get(task['id']).get('native_observation', {})
+            observation = dict(store.get(task['id']).get('native_observation') or {})
+            observation.pop('response_pending_reason', None)
             reason = ('history_ambiguous' if str(exc).startswith('Deferred question history ambiguous;')
                       else 'unresolved_question')
             observation['question_blockers'] = [dict(interaction_seq=d['interaction_seq'], reason=reason,
@@ -2659,6 +2806,7 @@ def run_native(store, task, emit, policy):
                 diag.setdefault('drained_before_load', getattr(owner, 'last_load_drained', 0))
                 diag.setdefault('load_retried', getattr(owner, 'last_load_retried', False))
             observation = dict(store.get(task['id']).get('native_observation') or {})
+            observation.pop('response_pending_reason', None)
             observation.setdefault('turn', task['turn'])
             observation['history_diagnostic'] = diag
             if 'binding' in locals():
@@ -2689,6 +2837,14 @@ def run_native(store, task, emit, policy):
                     store.native_owner_diagnostics(*binding, native_cancel=nc)
                 else:
                     store.update(task['id'], native_cancel=nc)
+        existing_obs = store.get(task['id']).get('native_observation')
+        if isinstance(existing_obs, dict) and 'response_pending_reason' in existing_obs:
+            cleaned_obs = dict(existing_obs)
+            cleaned_obs.pop('response_pending_reason', None)
+            if 'binding' in locals():
+                store.native_owner_diagnostics(*binding, native_observation=cleaned_obs)
+            else:
+                store.update(task['id'], native_observation=cleaned_obs)
         store.update(task['id'], native_phase='unknown', native_workers='unknown' if submitted else 'not_submitted')
         return TurnResult('unknown', None, None, note)
     finally:

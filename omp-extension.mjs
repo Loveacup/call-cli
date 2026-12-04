@@ -65,12 +65,12 @@ export function createAdapter(pi, {request = bridgeRequest, db = process.env.CAL
             if (binding.tasks.get(taskId) !== track || track.revision !== revision) continue;
             const events = packet.events.filter(event => event.seq > track.cursor);
             const answers = [...track.answers, ...events.filter(event => event.kind === 'answer')];
-            const stage = events.findLast(event => event.kind === 'stage' && !event.quiet_notice);
+            const stage = events.findLast(event => event.kind === 'stage' && !event.quiet_notice && event.needs_coordinator_action !== true);
             const meaningful = events.filter(event => {
               if (event.kind === 'skill') return event.attention_required === true;
               if (!visible.has(event.kind) || event.kind === 'answer') return false;
               if (event.kind === 'diagnostic' && !event.attention_required && routineDiagnosticReasons.has(event.reason_code)) return false;
-              if (event.kind === 'stage' && event.quiet_notice !== true && (event !== stage || event.text === track.lastStage)) return false;
+              if (event.kind === 'stage' && event.quiet_notice !== true && event.needs_coordinator_action !== true && (event !== stage || event.text === track.lastStage)) return false;
               if (event.kind === 'unknown' && (event.turn ?? packet.task?.turn) !== undefined
                 && track.attentionTurns.has(event.turn ?? packet.task?.turn)) return false;
               return true;

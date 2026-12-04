@@ -492,6 +492,12 @@ class Store:
         return dict(turn=task['turn'], launch_id=task.get('launch_id'), epoch=task.get('control_epoch', 1))
 
     @staticmethod
+    def _clear_pending_reason(task):
+        obs = task.get('native_observation')
+        if isinstance(obs, dict):
+            obs.pop('response_pending_reason', None)
+
+    @staticmethod
     def _validate_question_binding(question_id, question_ids, *, allow_empty_scalar=False):
         if question_id is not None and question_ids is not None:
             raise ValueError('question_id and question_ids are mutually exclusive')
@@ -749,6 +755,7 @@ class Store:
             if task['state'] != 'cancelling':
                 raise ValueError('Native cancellation not requested')
             task.setdefault('native_input', {})['accepting'] = False
+            self._clear_pending_reason(task)
             task.setdefault('native_cancel_id', uuid.uuid4().hex)
             for entry in task.get('commands', {}).values():
                 if entry.get('kind')=='dialogue' and entry.get('status')=='accepted':
@@ -778,6 +785,7 @@ class Store:
             if receipt.get('kind')=='verified-cancellation':
                 task.setdefault('native_input',{})['accepting']=False
                 if task.get('native_observation'): task['native_observation']['input_available']=False
+                self._clear_pending_reason(task)
                 task['native_phase']='cancelled'
             if receipt.get('kind')=='verified-cancellation':
                 self._finish_turn(db,task,'cancelled',0,'cancelled',
@@ -915,6 +923,7 @@ class Store:
             entry['status'] = 'claimed'
             task['interaction_seq'] = entry['interaction_seq']
             task.pop('native_result', None)
+            self._clear_pending_reason(task)
             self._save(db, task)
             return dict(entry)
 
@@ -966,6 +975,7 @@ class Store:
             task.setdefault('native_input', {})['accepting'] = False
             if task.get('native_observation'):
                 task['native_observation']['input_available'] = False
+            self._clear_pending_reason(task)
             permission = task.get('native_permission', {})
             if permission.get('status') in UNDELIVERED_PERMISSION_STATES:
                 permission['status'] = 'unknown' if permission['status']=='send_started' else 'not_sent'
@@ -1246,6 +1256,7 @@ class Store:
             task.update(state='closed' if success else 'unknown',prompt='')
             if success:
                 task.pop('resource_state', None)
+            self._clear_pending_reason(task)
             self._save(db,task)
         return True
 

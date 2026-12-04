@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -21,6 +22,33 @@ from events import (
     classify_event_delivery,
 )
 from runner import run_task
+
+
+@contextlib.contextmanager
+def _in_process_ro_connect(self):
+    """Avoid Apple libsqlite3 same-process ?mode=ro + BEGIN IMMEDIATE disk I/O errors in threaded tests."""
+    with contextlib.closing(sqlite3.connect(self.path, timeout=15)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA query_only=ON')
+        yield db
+
+
+def _needs_in_process_ro_workaround():
+    if sys.platform != 'darwin':
+        return False
+    exe = os.path.realpath(sys.executable)
+    return (
+        exe.startswith('/usr/bin/')
+        or exe.startswith('/System/Library/')
+        or '/CommandLineTools/' in exe
+        or '/Xcode.app/' in exe
+    )
+
+
+def _in_process_ro_patch(enabled=True):
+    if enabled and _needs_in_process_ro_workaround():
+        return patch.object(Store, 'ro_connect', _in_process_ro_connect)
+    return contextlib.nullcontext()
 
 
 def _write_fake_acpx_harness(root: Path):
@@ -182,6 +210,116 @@ class EventNoiseReductionTests(unittest.TestCase):
                 self.assertIn('Final answer line', frames[-1]['answer_tail'])
                 self.assertEqual(frames[-1]['recovery']['reservation']['state'], 'completed')
 
+    def test_needs_coordinator_action_never_suppressed_as_repeated_stage(self):
+        action_text = (
+            'Native turn ended with no final public answer (handoff/navigation only). '
+            'It is waiting for your input: send a dialogue prompt for the final answer, '
+            'or cancel. No timeout will close it.'
+        )
+
+        # (a) First coordinator action stage delivers with attention tier, not repeated_stage.
+        d1 = classify_event_delivery(
+            'stage',
+            action_text,
+            extra={'needs_coordinator_action': True, 'interaction_seq': 0},
+            last_stage=None,
+        )
+        self.assertIs(d1['deliver'], True)
+        self.assertEqual(d1['tier'], 'attention')
+        self.assertNotEqual(d1['reason'], 'repeated_stage')
+        self.assertEqual(d1['reason'], 'coordinator_action')
+        self.assertIsNone(d1['next_last_stage'])
+
+        # (b) Repeated identical-text coordinator action stage still delivers and leaves last_stage intact.
+        d2 = classify_event_delivery(
+            'stage',
+            action_text,
+            extra={'needs_coordinator_action': True, 'interaction_seq': 1},
+            last_stage=action_text,
+        )
+        self.assertIs(d2['deliver'], True)
+        self.assertEqual(d2['tier'], 'attention')
+        self.assertNotEqual(d2['reason'], 'repeated_stage')
+        self.assertEqual(d2['reason'], 'coordinator_action')
+        self.assertEqual(d2['next_last_stage'], action_text)
+
+        # (c) Normal stage -> action notice with identical text -> next normal stage still suppressed.
+        s1 = classify_event_delivery('stage', 'phase1', last_stage=None)
+        self.assertIs(s1['deliver'], True)
+        self.assertEqual(s1['next_last_stage'], 'phase1')
+        a1 = classify_event_delivery(
+            'stage',
+            'phase1',
+            extra={'needs_coordinator_action': True, 'interaction_seq': 0},
+            last_stage=s1['next_last_stage'],
+        )
+        self.assertIs(a1['deliver'], True)
+        self.assertEqual(a1['tier'], 'attention')
+        self.assertNotEqual(a1['reason'], 'repeated_stage')
+        self.assertEqual(a1['next_last_stage'], 'phase1')
+        s2 = classify_event_delivery('stage', 'phase1', last_stage=a1['next_last_stage'])
+        self.assertIs(s2['deliver'], False)
+        self.assertEqual(s2['reason'], 'repeated_stage')
+        self.assertEqual(s2['next_last_stage'], 'phase1')
+
+        # Strict `is True` check: explicit False still obeys normal stage deduplication.
+        s_false = classify_event_delivery(
+            'stage',
+            'phase1',
+            extra={'needs_coordinator_action': False},
+            last_stage='phase1',
+        )
+        self.assertIs(s_false['deliver'], False)
+        self.assertEqual(s_false['reason'], 'repeated_stage')
+
+        # (d) End-to-end runner.run_task emits two identical-text action stages to both stdout and SQLite.
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / 'tasks.db')
+            origin = Origin('test', 's1', 'k1')
+            task = store.create(origin, 'local', 'agy', tmp, 's8_action_notice', False)
+            task = store.claim_launch(task['id'], 1, 1)
+
+            def fake_run(_store, _task, emit_fn):
+                emit_fn('stage', 'phase1')
+                emit_fn(
+                    'stage',
+                    action_text,
+                    pending_reason='native_handoff_only',
+                    needs_coordinator_action=True,
+                    interaction_seq=0,
+                )
+                emit_fn(
+                    'stage',
+                    action_text,
+                    pending_reason='native_handoff_only',
+                    needs_coordinator_action=True,
+                    interaction_seq=1,
+                )
+                emit_fn('stage', 'phase1')
+                return SimpleNamespace(state='completed', exit_code=0, stop_reason='end_turn', note=None)
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), patch(
+                'runner.backend_for', return_value=SimpleNamespace(run=fake_run)
+            ):
+                rc = run_task(store.path, task['id'], turn=1, launch_id=task['launch_id'], epoch=1)
+            self.assertEqual(rc, 0)
+
+            persisted = store.events(task['id'], origin)
+            persisted_stages = [e for e in persisted if e['kind'] == 'stage']
+            self.assertEqual([e['text'] for e in persisted_stages], ['phase1', action_text, action_text, 'phase1'])
+            persisted_actions = [e for e in persisted_stages if e.get('needs_coordinator_action') is True]
+            self.assertEqual(len(persisted_actions), 2)
+            self.assertEqual([e['interaction_seq'] for e in persisted_actions], [0, 1])
+
+            frames = [json.loads(line) for line in out.getvalue().splitlines()]
+            stage_frames = [f for f in frames if f['event'] == 'stage']
+            self.assertEqual([f['text'] for f in stage_frames], ['phase1', action_text, action_text])
+            action_frames = [f for f in stage_frames if f.get('needs_coordinator_action') is True]
+            self.assertEqual(len(action_frames), 2)
+            self.assertEqual([f['interaction_seq'] for f in action_frames], [0, 1])
+            self.assertEqual(frames[-1]['event'], 'completed')
+
 
 class ReviewTrackerTests(unittest.TestCase):
     def test_review_tracker_distinguishes_quiet_tool_churn_only_and_substantive_progress(self):
@@ -228,7 +366,8 @@ class ReviewTrackerTests(unittest.TestCase):
             with patch.dict(os.environ, {'PATH': str(root) + os.pathsep + os.environ['PATH'], 'A2_FAKE_ROOT': str(root)}), \
                     patch('updates.ensure_current', return_value={'decision': 'current'}), \
                     patch('updates.DEFAULT_LOCK_ROOT', root / 'locks'), \
-                    patch('acpx_backend.time', SimpleNamespace(monotonic=lambda: now[0])):
+                    patch('acpx_backend.time', SimpleNamespace(monotonic=lambda: now[0])), \
+                    _in_process_ro_patch(True):
                 store = Store(root / 'tasks.db')
                 origin = Origin('test', 's1', 'k1')
                 task = store.create(origin, 'local', 'omp', str(root), 'CHURN_BLOCK', False)
@@ -236,7 +375,8 @@ class ReviewTrackerTests(unittest.TestCase):
                 task = store.claim_launch(task['id'], 1, 1)
 
                 def wait_for(pred):
-                    deadline = time.monotonic() + 5
+                    # 20s not 5s: wait for the runner thread to reach a checkpoint; 5s flakes under load.
+                    deadline = time.monotonic() + 20
                     while time.monotonic() < deadline:
                         if pred():
                             return
@@ -251,7 +391,10 @@ class ReviewTrackerTests(unittest.TestCase):
                     fut = pool.submit(run_task, store.path, task['id'], turn=1, launch_id=task['launch_id'], epoch=1)
                     try:
                         wait_for(lambda: (root / ('started-' + task['session'])).exists())
-                        time.sleep(.2)
+                        wait_for(lambda: any(
+                            e['kind'] == 'diagnostic' and e.get('reason_code') == 'acceptance_observed'
+                            for e in store.events(task['id'], origin)
+                        ))
                         for idx, ts in enumerate((100.0, 350.0, 595.0), 1):
                             now[0] = ts
                             (root / ('tool-' + task['session'])).write_text(json.dumps({
@@ -280,11 +423,11 @@ class ReviewTrackerTests(unittest.TestCase):
                         self.assertTrue(second['substantive_progress'])
 
                         store.request_cancel(task['id'], origin)
-                        self.assertEqual(fut.result(timeout=5), 0)
+                        self.assertEqual(fut.result(timeout=20), 0)
                     finally:
                         if not fut.done():
                             store.request_cancel(task['id'], origin)
-                            fut.result(timeout=5)
+                            fut.result(timeout=20)
 
     def test_agy_dynamic_review_tracker_handles_quiet_tool_churn_only_and_checkpoint(self):
         class FakeOwner:

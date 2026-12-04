@@ -258,6 +258,9 @@ def classify_event_delivery(kind, text='', *, extra=None, last_stage=None, tool_
         if meta.get('quiet_notice') is True:
             return dict(deliver=True, tier='attention', reason='review_notice',
                         next_last_stage=next_last_stage, next_tool_notices=next_tool_notices)
+        if meta.get('needs_coordinator_action') is True:
+            return dict(deliver=True, tier='attention', reason='coordinator_action',
+                        next_last_stage=next_last_stage, next_tool_notices=next_tool_notices)
         if last_stage is not None and text == last_stage:
             return dict(deliver=False, tier='store_only', reason='repeated_stage',
                         next_last_stage=next_last_stage, next_tool_notices=next_tool_notices)

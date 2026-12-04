@@ -10,6 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from bridge import Store
 from collab import Collaboration
 from runner import run_task
 
@@ -420,7 +421,20 @@ class NativeOwnerTests(unittest.TestCase):
     def test_multiple_no_newline_deferred_questions_keep_interaction_and_dedupe(self):
         self.exercise_deferred_history(multiple=True, boundary='user')
 
-    def exercise_deferred_history(self, surface=None, ambiguous=False, invalid_replay=False, multiple=False, disconnect=False, boundary=None):
+    def test_incomplete_question_notice_only_after_blocker_is_persisted(self):
+        self.exercise_deferred_history(probe_notice_order=True)
+
+    def exercise_deferred_history(self, surface=None, ambiguous=False, invalid_replay=False, multiple=False, disconnect=False, boundary=None, probe_notice_order=False):
+        violations = []
+        original_event = Store.event
+        def spy(store_self, task_id, token, kind, text='', **metadata):
+            out = original_event(store_self, task_id, token, kind, text, **metadata)
+            # Checked inline, before the runner continues: a later pass would mask the ordering.
+            if probe_notice_order and metadata.get('notice_kind') == 'incomplete_question':
+                obs = store_self.get(task_id).get('native_observation') or {}
+                if not obs.get('question_blockers'):
+                    violations.append('notice published before its blocker was persisted')
+            return out
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             executable = root/'agy'
@@ -430,6 +444,7 @@ class NativeOwnerTests(unittest.TestCase):
                     patch.dict(os.environ, AGY_NATIVE_DEFERRED_MULTIPLE='1' if multiple else ''), \
                     patch.dict(os.environ, AGY_NATIVE_DEFERRED_BOUNDARY=boundary or ''), \
                     patch('updates.DEFAULT_LOCK_ROOT', root/'locks'), patch('updates.ensure_current', return_value={'decision':'fixture'}), \
+                    patch.object(Store, 'event', spy), \
                     contextlib.redirect_stdout(io.StringIO()):
                 c = Collaboration(root/'tasks.db', launch=lambda task: None)
                 client = c.connect('omp')['client_id']
@@ -446,6 +461,10 @@ class NativeOwnerTests(unittest.TestCase):
                         time.sleep(.01)
                     self.fail('Expected deferred lifecycle state; got '+c.status(client, task['id'])['state'])
                 try:
+                    if probe_notice_order:
+                        until(lambda s: any(e.get('notice_kind') == 'incomplete_question' for e in c.events(client, task['id'])))
+                        self.assertEqual(violations, [])
+                        return
                     state = until(lambda s: bool(s.get('native_observation', {}).get('question_blockers')))
                     self.assertEqual(state['questions'], [])
                     blocker = state['native_observation']['question_blockers'][0]
