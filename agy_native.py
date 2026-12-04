@@ -114,14 +114,23 @@ def _parse_handoff_grace(raw, default=120.0):
     return val if math.isfinite(val) and val >= 0 else default
 
 
+def _read_handoff_window(env_name, fallback):
+    raw = os.environ.get(env_name)
+    if raw is not None and raw.strip():
+        return _parse_handoff_grace(raw, float(fallback))
+    return float(fallback)
+
+
 HANDOFF_GRACE = _parse_handoff_grace(os.environ.get('CALL_CLI_HANDOFF_GRACE'), 120.0)
+HANDOFF_CEILING = _parse_handoff_grace(os.environ.get('CALL_CLI_HANDOFF_CEILING'), 600.0)
 
 
 def _handoff_grace():
-    raw = os.environ.get('CALL_CLI_HANDOFF_GRACE')
-    if raw is not None and raw.strip():
-        return _parse_handoff_grace(raw, float(HANDOFF_GRACE))
-    return float(HANDOFF_GRACE)
+    return _read_handoff_window('CALL_CLI_HANDOFF_GRACE', HANDOFF_GRACE)
+
+
+def _handoff_ceiling():
+    return _read_handoff_window('CALL_CLI_HANDOFF_CEILING', HANDOFF_CEILING)
 
 
 
@@ -765,7 +774,7 @@ class NativeOwner:
 _TEAMWORK_HANDOFF_NAMES = frozenset({'invoke_subagent', 'send_message', 'ask_question'})
 _SWARM_COORDINATION_TOOLS = frozenset({'swarm', 'read_board', 'post_message', 'swarm_wait'})
 _SWARM_PENDING_WORKER_STATES = frozenset({'working', 'running', 'pending', 'in_progress'})
-_SWARM_TERMINAL_WORKER_STATES = frozenset({'completed', 'killed'})
+_SWARM_TERMINAL_WORKER_STATES = frozenset({'completed', 'killed', 'failed'})
 _SWARM_CHANNEL_NAME_RE = re.compile(r'^[a-z][a-z0-9-]{0,23}$')
 _SWARM_RESERVED_CHANNELS = frozenset({'main', 'all', 'here'})
 
@@ -1711,6 +1720,14 @@ def run_native(store, task, emit, policy):
             quiet_reviews = 0
             handoff_announced = False
             handoff_first_seen = None
+            last_progress_at = None
+            def _note_handoff_progress():
+                """Anchor initial handoff timestamp once and advance semantic progress."""
+                nonlocal handoff_first_seen, last_progress_at
+                now_m = time.monotonic()
+                if handoff_first_seen is None:
+                    handoff_first_seen = now_m
+                last_progress_at = now_m
             def review():
                 nonlocal last_notice, quiet_reviews
                 now = time.monotonic()
@@ -1791,7 +1808,7 @@ def run_native(store, task, emit, policy):
                         swarm_handoff_observed = False
                     workers_fresh = fg_slice['has_fresh_working_status']
                     if workers_fresh:
-                        handoff_first_seen = time.monotonic()
+                        _note_handoff_progress()
                     response_floor = previous_public if fg_slice['interim'] else []
                 else:
                     workers_fresh = False
@@ -2351,6 +2368,7 @@ def run_native(store, task, emit, policy):
                     current_interaction = entry['interaction_seq']
                     handoff_announced = False
                     handoff_first_seen = None
+                    last_progress_at = None
                     workers_fresh = False
                     dialogue_live = []
                     def publish_dialogue(update):
@@ -2429,7 +2447,7 @@ def run_native(store, task, emit, policy):
                                 swarm_handoff_observed = False
                             workers_fresh = d_slice['has_fresh_working_status']
                             if workers_fresh:
-                                handoff_first_seen = time.monotonic()
+                                _note_handoff_progress()
                             response_floor = dialogue_public if d_slice['interim'] else []
                         else:
                             workers_fresh = False
@@ -2474,6 +2492,7 @@ def run_native(store, task, emit, policy):
                         response_history = []
                 if mode == 'teamwork' and any(_is_handoff_tool(e, 'teamwork') for e in fresh):
                     response_floor = response_history
+                    _note_handoff_progress()
                 full_response_history = response_history
                 if response_floor:
                     try:
@@ -2511,8 +2530,11 @@ def run_native(store, task, emit, policy):
                         elif load_slice['has_fresh_terminal_status']:
                             swarm_handoff_observed = False
                         workers_fresh = load_slice['has_fresh_working_status']
-                        if workers_fresh:
-                            handoff_first_seen = time.monotonic()
+                        if (workers_fresh
+                                or load_slice['has_fresh_terminal_status']
+                                or load_slice['has_unresolved_handoff']
+                                or (load_slice['interim'] and not is_board_navigation_only(slice_ans))):
+                            _note_handoff_progress()
                         for e in response_history:
                             tid = e.get('toolCallId')
                             if not tid:
@@ -2538,21 +2560,26 @@ def run_native(store, task, emit, policy):
                             exclude_status_ids=applied_status_ids,
                             allow_empty_handoff_hold=False,
                         )
+                        status_predicate = None
                         if status_only['has_fresh_working_status']:
                             workers_fresh = True
+                            status_predicate = (
+                                lambda e: _is_completed_swarm_status(e)
+                                and e.get('native_work_pending') is True
+                            )
+                        elif status_only['has_fresh_terminal_status']:
+                            workers_fresh = False
+                            status_predicate = _is_positive_terminal_swarm_status
+                        if status_predicate is not None:
                             base_idx = len(full_response_history) - len(response_history)
                             fresh_keys = {
                                 e.get('toolCallId') or ('_pos', current_interaction, base_idx + idx)
                                 for idx, e in enumerate(response_history)
-                                if _is_completed_swarm_status(e)
-                                and e.get('native_work_pending') is True
-                                and e.get('toolCallId') not in applied_status_ids
+                                if status_predicate(e) and e.get('toolCallId') not in applied_status_ids
                             }
                             if fresh_keys - grace_refreshed_status_ids:
                                 grace_refreshed_status_ids.update(fresh_keys)
-                                handoff_first_seen = time.monotonic()
-                        elif status_only['has_fresh_terminal_status']:
-                            workers_fresh = False
+                                _note_handoff_progress()
                 #   Settlement: build the result decoder, decide whether the turn is finished, and
                 #   extract the answer. Branches that find the turn still blocked loop round again.
                 result_decoder = EventDecoder()
@@ -2610,6 +2637,8 @@ def run_native(store, task, emit, policy):
                         grace_now = time.monotonic()
                         if handoff_first_seen is None:
                             handoff_first_seen = grace_now
+                        if last_progress_at is None:
+                            last_progress_at = handoff_first_seen
                         delegated = (
                             has_delegation
                             or workers_fresh
@@ -2618,16 +2647,30 @@ def run_native(store, task, emit, policy):
                                 for e in (*full_response_history, *response_floor)
                             )
                         )
-                        if not handoff_announced and (not delegated or grace_now - handoff_first_seen >= _handoff_grace()):
+                        grace_expired = (grace_now - last_progress_at >= _handoff_grace())
+                        ceiling_expired = (grace_now - handoff_first_seen >= _handoff_ceiling())
+                        if not handoff_announced and (not delegated or grace_expired or ceiling_expired):
                             handoff_announced = True
-                            # Nobody watches the event stream: a quiet notice stays invisible and the
-                            # turn waits for days. Announce the required action once, loudly, then
-                            # keep waiting without any timeout - the wait itself is legitimate.
-                            emit('stage',
-                                 'Native turn ended with no final public answer (handoff/navigation only). '
-                                 'It is waiting for your input: send a dialogue prompt for the final answer, '
-                                 'or cancel. No timeout will close it.',
-                                 pending_reason=pending_reason, needs_coordinator_action=True)
+                            if delegated and ceiling_expired and not grace_expired:
+                                elapsed_handoff = int(grace_now - handoff_first_seen)
+                                notice_text = (
+                                    f'Native turn has no final public answer yet ({elapsed_handoff}s since handoff), '
+                                    'while delegated workers are still running. '
+                                    'Inspect the task or wait for completion, send a dialogue prompt, or cancel. '
+                                    'No timeout will close it.'
+                                )
+                            else:
+                                # Nobody watches the event stream: a quiet notice stays invisible and the
+                                # turn waits for days. Announce the required action once, loudly, then
+                                # keep waiting without any timeout - the wait itself is legitimate.
+                                notice_text = (
+                                    'Native turn ended with no final public answer (handoff/navigation only). '
+                                    'It is waiting for your input: send a dialogue prompt for the final answer, '
+                                    'or cancel. No timeout will close it.'
+                                )
+                            emit('stage', notice_text,
+                                 pending_reason=pending_reason, notice_kind='handoff_action',
+                                 needs_coordinator_action=True)
                         review()
                         owner.drain_pending(check_cancel=check_cancel)
                         time.sleep(.1)

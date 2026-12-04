@@ -416,6 +416,8 @@ _CONTINUITY_FAKE_AGY = textwrap.dedent("""\
                 continue
             if sess.get('prompted_at') is not None:
                 sess['post_prompt_loads'] += 1
+            for mark in sess.pop('pending_settle', []):
+                (root / mark).touch()
             phase = sess.get('phase', 0)
             if sess.get('prompted_at') is not None and sid in st['swarm_sessions']:
                 if mode in {'multiline_wait', 'terse_wait_no_board_hint', 'read_board_still_pending', 'partial_kill_still_pending', 'status_unknown_rawoutput'} and phase == 0 and (root / 'release_wakeup').exists():
@@ -672,6 +674,81 @@ _CONTINUITY_FAKE_AGY = textwrap.dedent("""\
                             },
                         ])
                         sess['phase'] = 2
+                elif mode == 'periodic_working_polls':
+                    next_idx = sess.get('poll_idx', 0) + 1
+                    if (root / f'trigger_poll_{next_idx}').exists():
+                        sess['history'].append({
+                            'sessionUpdate': 'tool_call',
+                            'toolCallId': f'poll-status-{next_idx}',
+                            'name': 'swarm',
+                            'kind': 'other',
+                            'status': 'completed',
+                            'rawInput': {'action': 'status'},
+                            'rawOutput': {'workers': [{'name': 'worker-1', 'status': 'working'}]},
+                        })
+                        sess['poll_idx'] = next_idx
+                        sess.setdefault('pending_settle', []).append(f'settled_poll_{next_idx}')
+                    if (root / 'trigger_final_answer').exists() and not sess.get('final_sent'):
+                        sess['history'].extend([
+                            {
+                                'sessionUpdate': 'tool_call',
+                                'toolCallId': 'final-read-board',
+                                'name': 'read_board',
+                                'kind': 'other',
+                                'status': 'completed',
+                            },
+                            {
+                                'sessionUpdate': 'agent_message_chunk',
+                                'content': {'type': 'text', 'text': 'Swarm complete: worker-1 finished.\\n'},
+                            },
+                        ])
+                        sess['final_sent'] = True
+                elif mode == 'terminal_status_progress':
+                    term_status = os.environ.get('SWARM_TEST_TERMINAL_STATUS', 'completed')
+                    if (root / 'trigger_terminal').exists() and not sess.get('terminal_sent'):
+                        sess['history'].append({
+                            'sessionUpdate': 'tool_call',
+                            'toolCallId': f'poll-status-terminal-{term_status}',
+                            'name': 'swarm',
+                            'kind': 'other',
+                            'status': 'completed',
+                            'rawInput': {'action': 'status'},
+                            'rawOutput': {'workers': [{'name': 'worker-1', 'status': term_status}]},
+                        })
+                        sess['terminal_sent'] = True
+                        sess.setdefault('pending_settle', []).append('settled_terminal')
+                    if (root / 'trigger_final_answer').exists() and not sess.get('final_sent'):
+                        sess['history'].extend([
+                            {
+                                'sessionUpdate': 'tool_call',
+                                'toolCallId': 'final-read-board',
+                                'name': 'read_board',
+                                'kind': 'other',
+                                'status': 'completed',
+                            },
+                            {
+                                'sessionUpdate': 'agent_message_chunk',
+                                'content': {'type': 'text', 'text': f'Swarm complete: worker-1 {term_status}.\\n'},
+                            },
+                        ])
+                        sess['final_sent'] = True
+                elif mode == 'interim_public_text':
+                    if (root / 'trigger_interim').exists() and not sess.get('interim_sent'):
+                        sess['history'].extend([
+                            {
+                                'sessionUpdate': 'tool_call',
+                                'toolCallId': 'interim-read-board',
+                                'name': 'read_board',
+                                'kind': 'other',
+                                'status': 'completed',
+                            },
+                            {
+                                'sessionUpdate': 'agent_message_chunk',
+                                'content': {'type': 'text', 'text': 'Worker-1 is still working on deliverable.\\n'},
+                            },
+                        ])
+                        sess['interim_sent'] = True
+                        sess.setdefault('pending_settle', []).append('settled_interim')
             save_state(st)
             for item in sess['history']:
                 emit_update(sid, item)
@@ -878,6 +955,65 @@ _CONTINUITY_FAKE_AGY = textwrap.dedent("""\
                             ),
                         },
                     })
+                elif mode in {'periodic_working_polls', 'terminal_status_progress'}:
+                    events = [
+                        {
+                            'sessionUpdate': 'user_message_chunk',
+                            'content': {'type': 'text', 'text': body},
+                        },
+                        {
+                            'sessionUpdate': 'tool_call',
+                            'toolCallId': 'call_add_worker_1',
+                            'name': 'swarm',
+                            'kind': 'other',
+                            'status': 'completed',
+                            'rawInput': {'action': 'add', 'name': 'worker-1'},
+                        },
+                        {
+                            'sessionUpdate': 'tool_call',
+                            'toolCallId': 'call_status_worker_0',
+                            'name': 'swarm',
+                            'kind': 'other',
+                            'status': 'completed',
+                            'rawInput': {'action': 'status'},
+                            'rawOutput': {'workers': [{'name': 'worker-1', 'status': 'working'}]},
+                        },
+                        {
+                            'sessionUpdate': 'agent_message_chunk',
+                            'content': {
+                                'type': 'text',
+                                'text': (
+                                    'Launched worker-1; waiting on board.\\n'
+                                    'Run /swarm board (default shortcut ctrl+b) to open the live board.\\n'
+                                ),
+                            },
+                        },
+                    ]
+                elif mode == 'interim_public_text':
+                    events = [
+                        {
+                            'sessionUpdate': 'user_message_chunk',
+                            'content': {'type': 'text', 'text': body},
+                        },
+                        {
+                            'sessionUpdate': 'tool_call',
+                            'toolCallId': 'call_add_worker_1',
+                            'name': 'swarm',
+                            'kind': 'other',
+                            'status': 'completed',
+                            'rawInput': {'action': 'add', 'name': 'worker-1'},
+                        },
+                        {
+                            'sessionUpdate': 'agent_message_chunk',
+                            'content': {
+                                'type': 'text',
+                                'text': (
+                                    'Launched worker-1; waiting on board.\\n'
+                                    'Run /swarm board (default shortcut ctrl+b) to open the live board.\\n'
+                                ),
+                            },
+                        },
+                    ]
                 else:
                     fg_text = (
                         '已启动 left 处理任务。\\n'
@@ -1493,4 +1629,208 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertEqual(len(notices), 2)
             self.assertEqual([n['interaction_seq'] for n in notices], [0, 1])
             self.assertTrue(all(n['needs_coordinator_action'] is True for n in notices))
+            self.assertEqual(c.status(client, task['id'])['state'], 'running')
+
+    def _inject_working_polls(self, clock, root, c, client, task_id, times):
+        for idx, t in enumerate(times, 1):
+            _advance_fake_clock(clock, c, client, task_id, t - 1.0)
+            self.assertEqual(
+                [e for e in c.events(client, task_id) if e.get('needs_coordinator_action')],
+                [],
+                f'needs_coordinator_action fired prematurely before poll {idx} at t={t}',
+            )
+            clock[0] = t
+            (root / f'trigger_poll_{idx}').touch()
+            self._until(
+                lambda idx=idx: (root / f'settled_poll_{idx}').exists(),
+                f'poll {idx} did not settle at t={t}',
+            )
+            self.assertEqual(
+                [e for e in c.events(client, task_id) if e.get('needs_coordinator_action')],
+                [],
+                f'needs_coordinator_action fired prematurely after poll {idx} at t={t}',
+            )
+
+    def test_periodic_same_payload_working_polls_hit_handoff_ceiling_once(self):
+        cases = (
+            ('default_ceiling', {}, (80.0, 160.0, 240.0, 320.0, 400.0, 480.0, 560.0), 599.0, 600.0, 640.0, 761.0),
+            ('env_ceiling_200', {'CALL_CLI_HANDOFF_CEILING': '200'}, (80.0, 160.0), 199.0, 200.0, None, 330.0),
+        )
+        for label, env_patch, poll_times, before_ceiling, at_ceiling, extra_poll_at, end_at in cases:
+            clock, timer = _make_fake_clock()
+            with self.subTest(case=label), patch.dict(os.environ, env_patch), \
+                    patch('agy_native.time', timer), \
+                    self.continuity_workspace('periodic_working_polls') as (root, c, client, task, thread):
+                self._until(
+                    lambda: (
+                        c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                        and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
+                    ),
+                    f'{label}: handoff_only at T=0 not observed',
+                )
+                self._inject_working_polls(clock, root, c, client, task['id'], poll_times)
+                _advance_fake_clock(clock, c, client, task['id'], before_ceiling)
+                self.assertEqual(
+                    [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                    [],
+                    f'{label}: needs_coordinator_action fired before ceiling at t={clock[0]}',
+                )
+                clock[0] = at_ceiling
+                self._until(
+                    lambda: len([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]) == 1,
+                    f'{label}: ceiling notice did not fire at {at_ceiling}s',
+                )
+                notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+                self.assertEqual(len(notices), 1)
+                self.assertIs(notices[0]['needs_coordinator_action'], True)
+                self.assertEqual(notices[0]['pending_reason'], 'native_handoff_only')
+                lower = notices[0]['text'].lower()
+                self.assertIn('still running', lower)
+                self.assertIn('no final public answer', lower)
+                self.assertNotIn('waiting for your input', lower)
+                if extra_poll_at is not None:
+                    poll_idx = len(poll_times) + 1
+                    _advance_fake_clock(clock, c, client, task['id'], extra_poll_at - 1.0)
+                    clock[0] = extra_poll_at
+                    (root / f'trigger_poll_{poll_idx}').touch()
+                    self._until(
+                        lambda idx=poll_idx: (root / f'settled_poll_{idx}').exists(),
+                        f'{label}: extra poll {poll_idx} did not settle',
+                    )
+                    clock[0] = extra_poll_at + 0.5
+                    self._until(
+                        lambda exp=1000.0 + extra_poll_at + 0.5: (
+                            c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == exp
+                        ),
+                        f'{label}: pass after extra poll did not complete',
+                    )
+                _advance_fake_clock(clock, c, client, task['id'], end_at)
+                notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+                self.assertEqual(len(notices), 1)
+                self.assertEqual(c.status(client, task['id'])['state'], 'running')
+
+    def test_semantic_progress_refreshes_grace_and_avoids_false_positive(self):
+        clock, timer = _make_fake_clock()
+        with self.subTest(case='final_answer_after_working_polls'), \
+                patch('agy_native.time', timer), \
+                self.continuity_workspace('periodic_working_polls') as (root, c, client, task, thread):
+            self._until(
+                lambda: (
+                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
+                ),
+            )
+            self._inject_working_polls(clock, root, c, client, task['id'], (80.0, 160.0, 240.0))
+            _advance_fake_clock(clock, c, client, task['id'], 299.0)
+            self.assertEqual([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')], [])
+            clock[0] = 300.0
+            (root / 'trigger_final_answer').touch()
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+            status = c.status(client, task['id'])
+            self.assertEqual(status['state'], 'completed', status.get('settlement_note'))
+            self.assertEqual([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')], [])
+            self.assertEqual(c.close(client, task['id'])['state'], 'closed')
+
+        for term_status in ('completed', 'failed'):
+            clock, timer = _make_fake_clock()
+            with self.subTest(case=f'worker_terminal_{term_status}_grace'), \
+                    patch.dict(os.environ, {'SWARM_TEST_TERMINAL_STATUS': term_status}), \
+                    patch('agy_native.time', timer), \
+                    self.continuity_workspace('terminal_status_progress') as (root, c, client, task, thread):
+                self._until(
+                    lambda: (
+                        c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                        and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
+                    ),
+                )
+                _advance_fake_clock(clock, c, client, task['id'], 99.0)
+                self.assertEqual([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')], [])
+                clock[0] = 100.0
+                (root / 'trigger_terminal').touch()
+                self._until(lambda: (root / 'settled_terminal').exists())
+                for check_t in (150.0, 219.0):
+                    _advance_fake_clock(clock, c, client, task['id'], check_t)
+                    self.assertEqual(
+                        [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                        [],
+                        f'worker_terminal_{term_status}: fired prematurely at {check_t}s',
+                    )
+                clock[0] = 220.0
+                self._until(
+                    lambda: len([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]) == 1,
+                    f'worker_terminal_{term_status}: grace notice did not fire at 220.0s',
+                )
+                _advance_fake_clock(clock, c, client, task['id'], 225.0)
+                notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+                self.assertEqual(len(notices), 1)
+                self.assertIs(notices[0]['needs_coordinator_action'], True)
+                self.assertEqual(notices[0]['pending_reason'], 'native_handoff_only')
+                self.assertIn('waiting for your input', notices[0]['text'].lower())
+                self.assertEqual(c.status(client, task['id'])['state'], 'running')
+
+            clock, timer = _make_fake_clock()
+            with self.subTest(case=f'worker_terminal_{term_status}_final_at_180'), \
+                    patch.dict(os.environ, {'SWARM_TEST_TERMINAL_STATUS': term_status}), \
+                    patch('agy_native.time', timer), \
+                    self.continuity_workspace('terminal_status_progress') as (root, c, client, task, thread):
+                self._until(
+                    lambda: (
+                        c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                        and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
+                    ),
+                )
+                _advance_fake_clock(clock, c, client, task['id'], 99.0)
+                clock[0] = 100.0
+                (root / 'trigger_terminal').touch()
+                self._until(lambda: (root / 'settled_terminal').exists())
+                for check_t in (150.0, 179.0):
+                    _advance_fake_clock(clock, c, client, task['id'], check_t)
+                    self.assertEqual(
+                        [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                        [],
+                        f'worker_terminal_{term_status}_final_at_180: fired prematurely at {check_t}s',
+                    )
+                clock[0] = 180.0
+                (root / 'trigger_final_answer').touch()
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+                status = c.status(client, task['id'])
+                self.assertEqual(status['state'], 'completed', status.get('settlement_note'))
+                self.assertEqual([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')], [])
+                self.assertEqual(c.close(client, task['id'])['state'], 'closed')
+
+        clock, timer = _make_fake_clock()
+        with self.subTest(case='interim_public_text_refreshes_grace'), \
+                patch('agy_native.time', timer), \
+                self.continuity_workspace('interim_public_text') as (root, c, client, task, thread):
+            self._until(
+                lambda: (
+                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
+                ),
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 99.0)
+            self.assertEqual([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')], [])
+            clock[0] = 100.0
+            (root / 'trigger_interim').touch()
+            self._until(lambda: (root / 'settled_interim').exists())
+            for check_t in (150.0, 219.0):
+                _advance_fake_clock(clock, c, client, task['id'], check_t)
+                self.assertEqual(
+                    [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                    [],
+                    f'interim_public_text_refreshes_grace: fired prematurely at {check_t}s',
+                )
+            clock[0] = 220.0
+            self._until(
+                lambda: len([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]) == 1,
+                'interim_public_text_refreshes_grace: grace notice did not fire at 220.0s',
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 225.0)
+            notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+            self.assertEqual(len(notices), 1)
+            self.assertIs(notices[0]['needs_coordinator_action'], True)
+            self.assertEqual(notices[0]['pending_reason'], 'native_handoff_only')
+            self.assertIn('waiting for your input', notices[0]['text'].lower())
             self.assertEqual(c.status(client, task['id'])['state'], 'running')
