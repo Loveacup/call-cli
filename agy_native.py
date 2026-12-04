@@ -1721,7 +1721,6 @@ def run_native(store, task, emit, policy):
             handoff_announced = False
             handoff_first_seen = None
             last_progress_at = None
-            pending_reason_cleared = False
             def _note_handoff_progress():
                 """Anchor initial handoff timestamp once and advance semantic progress."""
                 nonlocal handoff_first_seen, last_progress_at
@@ -2330,27 +2329,33 @@ def run_native(store, task, emit, policy):
                 hist_diag_val = getattr(owner, 'last_history_diagnostic', None) or prior_obs.get('history_diagnostic')
                 if hist_diag_val is not None:
                     obs_payload['history_diagnostic'] = hist_diag_val
-                if (not pending_reason_cleared and prior_obs.get('response_pending_reason')
-                        and not obs_payload['pending_tools'] and not obs_payload['question_ids']
-                        and not obs_payload['question_blockers']):
-                    obs_payload['response_pending_reason'] = prior_obs['response_pending_reason']
-                # Persist only reconciled successful loads, never partial RPC updates.
-                store.update(task['id'], native_snapshot=[e for e in effective_history if e['sessionUpdate'] != 'user_message_chunk'],
-                    native_permission_decisions=owner.permission_decisions,
-                    native_observation=obs_payload)
-                blockers = store.get(task['id'])['native_observation']['question_blockers']
+                obs_persisted = False
+                def _persist_observation():
+                    nonlocal obs_persisted
+                    if obs_persisted:
+                        return
+                    obs_persisted = True
+                    # Persist only reconciled successful loads, never partial RPC updates.
+                    store.update(
+                        task['id'],
+                        native_snapshot=[e for e in effective_history if e['sessionUpdate'] != 'user_message_chunk'],
+                        native_permission_decisions=owner.permission_decisions,
+                        native_observation=obs_payload,
+                    )
+                current_text = '\n'.join(e['content']['text'] for e in turn_history if e['sessionUpdate'] == 'agent_message_chunk')
+                if getattr(owner, 'fatal_observed', False) or _has_completed_fatal_line(turn_history) or fatal_error(current_text):
+                    _persist_observation()
+                    raise ProtocolError('AGY reported a fatal execution error; outcome unknown, no automatic replay')
+                owner.drain_pending(check_cancel=check_cancel)
+                if owner.pending_drained:
+                    continue
+                blockers = obs_payload['question_blockers']
                 signature = tuple(b['interaction_seq'] for b in blockers)
                 if signature and signature != blocker_notice:
                     public_emit('stage', 'Native question fragment incomplete; observe this owner for a complete boundary, '
                         'or explicitly dialogue/cancel after review. Completion remains blocked; no partial question published.',
                         interaction_seq=signature[0], notice_kind='incomplete_question', question_blockers=blockers)
                 blocker_notice = signature
-                current_text = '\n'.join(e['content']['text'] for e in turn_history if e['sessionUpdate'] == 'agent_message_chunk')
-                if getattr(owner, 'fatal_observed', False) or _has_completed_fatal_line(turn_history) or fatal_error(current_text):
-                    raise ProtocolError('AGY reported a fatal execution error; outcome unknown, no automatic replay')
-                owner.drain_pending(check_cancel=check_cancel)
-                if owner.pending_drained:
-                    continue
                 #   Dialogue claim: apply any pending operator intervention against the live turn.
                 entry = store.native_dialogue_claim(*binding)
                 if entry is not None:
@@ -2358,6 +2363,7 @@ def run_native(store, task, emit, policy):
                         # An explicit input is not evidence that a background tail finished.
                         index = len(history)-1
                         if index < 0 or history[index]['sessionUpdate'] != 'agent_message_chunk':
+                            _persist_observation()
                             raise ProtocolError('Deferred question location ambiguous; retain HOLD and inspect current interaction')
                         deferred = EventDecoder()
                         deferred.pending, deferred.pending_overflow = decoder.pending, decoder.pending_overflow
@@ -2375,7 +2381,7 @@ def run_native(store, task, emit, policy):
                     handoff_first_seen = None
                     last_progress_at = None
                     workers_fresh = False
-                    pending_reason_cleared = True
+                    _persist_observation()
                     dialogue_live = []
                     def publish_dialogue(update):
                         nonlocal last_visible, quiet_reviews
@@ -2506,6 +2512,7 @@ def run_native(store, task, emit, policy):
                             call_site='response_floor_replay', interaction_seq=current_interaction)
                     except ProtocolError:
                         if not getattr(owner, 'history_degraded', False):
+                            _persist_observation()
                             raise
                         last_handoff = max(
                             (i for i, e in enumerate(response_history)
@@ -2592,6 +2599,7 @@ def run_native(store, task, emit, policy):
                 for item in response_history:
                     result_decoder.feed(dict(params=dict(update=item)))
                 if not turn_history and not decoder.final_answer.strip() and not live_interaction_answers.get(current_interaction, '').strip():
+                    _persist_observation()
                     raise ProtocolError('Native response has no final answer; outcome unknown')
                 if (not active and not getattr(owner, 'fatal_observed', False)
                         and not pending_question(decoder) and not pending_question(result_decoder)
@@ -2630,6 +2638,7 @@ def run_native(store, task, emit, policy):
                             or diag_note
                             or (not has_delegation and (board_hint or handoff_only or not result_decoder.final_answer.strip()))
                         ):
+                            _persist_observation()
                             raise ProtocolError(
                                 diag_note or 'Native resumed turn boundary missing; reconciliation required',
                                 history_diagnostic=owner.last_history_diagnostic,
@@ -2642,11 +2651,8 @@ def run_native(store, task, emit, policy):
                             last_progress_at = handoff_first_seen
                         pending_reason = ('board_navigation_only' if board_hint
                                           else 'native_handoff_only')
-                        pending_reason_cleared = False
-                        if obs_payload.get('response_pending_reason') != pending_reason:
-                            observation = store.get(task['id']).get('native_observation', {})
-                            observation['response_pending_reason'] = pending_reason
-                            store.update(task['id'], native_observation=observation)
+                        obs_payload['response_pending_reason'] = pending_reason
+                        _persist_observation()
                         delegated = (
                             has_delegation
                             or workers_fresh
@@ -2659,12 +2665,20 @@ def run_native(store, task, emit, policy):
                         ceiling_expired = (grace_now - handoff_first_seen >= _handoff_ceiling())
                         if not handoff_announced and (not delegated or grace_expired or ceiling_expired):
                             handoff_announced = True
-                            if delegated and ceiling_expired and not grace_expired:
+                            if workers_fresh and ceiling_expired and not grace_expired:
                                 elapsed_handoff = int(grace_now - handoff_first_seen)
                                 notice_text = (
                                     f'Native turn has no final public answer yet ({elapsed_handoff}s since handoff), '
                                     'while delegated workers are still running. '
                                     'Inspect the task or wait for completion, send a dialogue prompt, or cancel. '
+                                    'No timeout will close it.'
+                                )
+                            elif delegated and ceiling_expired and not grace_expired:
+                                elapsed_handoff = int(grace_now - handoff_first_seen)
+                                notice_text = (
+                                    f'Native turn has no final public answer yet ({elapsed_handoff}s since handoff); '
+                                    'prior delegation was observed, with no active worker currently confirmed running. '
+                                    'Inspect the task, send a dialogue prompt for the final answer, or cancel. '
                                     'No timeout will close it.'
                                 )
                             else:
@@ -2684,11 +2698,7 @@ def run_native(store, task, emit, policy):
                         time.sleep(.1)
                         continue
                     if not result_decoder.final_answer.strip():
-                        if obs_payload.get('response_pending_reason') is not None:
-                            pending_reason_cleared = True
-                            observation = dict(store.get(task['id']).get('native_observation', {}))
-                            observation.pop('response_pending_reason', None)
-                            store.update(task['id'], native_observation=observation)
+                        _persist_observation()
                         review()
                         owner.drain_pending(check_cancel=check_cancel)
                         time.sleep(.1)
@@ -2719,20 +2729,18 @@ def run_native(store, task, emit, policy):
                                 interaction_seq=deferred['interaction_seq'])
                     if deferred_questions:
                         if deferred_cleared:
-                            observation = dict(current.get('native_observation') or {})
-                            observation['question_blockers'] = [
+                            obs_payload['question_blockers'] = [
                                 dict(interaction_seq=d['interaction_seq'], reason='incomplete_question',
                                      available_actions=['observe', 'dialogue', 'cancel'], blocks_completion=True)
                                 for d in deferred_questions
                             ]
-                            store.update(task['id'], native_observation=observation)
+                        _persist_observation()
                         review()
                         owner.drain_pending(check_cancel=check_cancel)
                         time.sleep(.1)
                         continue
-                    observation = current['native_observation']
-                    observation['question_blockers'] = []
-                    store.update(task['id'], native_observation=observation)
+                    obs_payload['question_blockers'] = []
+                    _persist_observation()
                     for kind,text in decoder.finish():
                         emit(kind,text)
                     if not store.native_input_seal(*binding, current_interaction):
@@ -2757,6 +2765,7 @@ def run_native(store, task, emit, policy):
                     store.update(task['id'],native_phase='settled',native_workers='unobserved')
                     settled_result = TurnResult(state, 0, 'end_turn', note)
                     return settled_result
+                _persist_observation()
                 #   Review and drain: hand the turn back, then let the owner flush what is queued.
                 review()
                 # Observation interval, never an execution deadline or generation prompt.
@@ -2771,7 +2780,8 @@ def run_native(store, task, emit, policy):
     except (ProtocolError, OSError) as exc:
         abnormal_exit = True
         if 'deferred_questions' in locals() and deferred_questions:
-            observation = store.get(task['id']).get('native_observation', {})
+            observation = dict(store.get(task['id']).get('native_observation') or {})
+            observation.pop('response_pending_reason', None)
             reason = ('history_ambiguous' if str(exc).startswith('Deferred question history ambiguous;')
                       else 'unresolved_question')
             observation['question_blockers'] = [dict(interaction_seq=d['interaction_seq'], reason=reason,
@@ -2792,6 +2802,7 @@ def run_native(store, task, emit, policy):
                 diag.setdefault('drained_before_load', getattr(owner, 'last_load_drained', 0))
                 diag.setdefault('load_retried', getattr(owner, 'last_load_retried', False))
             observation = dict(store.get(task['id']).get('native_observation') or {})
+            observation.pop('response_pending_reason', None)
             observation.setdefault('turn', task['turn'])
             observation['history_diagnostic'] = diag
             if 'binding' in locals():
@@ -2822,6 +2833,14 @@ def run_native(store, task, emit, policy):
                     store.native_owner_diagnostics(*binding, native_cancel=nc)
                 else:
                     store.update(task['id'], native_cancel=nc)
+        existing_obs = store.get(task['id']).get('native_observation')
+        if isinstance(existing_obs, dict) and 'response_pending_reason' in existing_obs:
+            cleaned_obs = dict(existing_obs)
+            cleaned_obs.pop('response_pending_reason', None)
+            if 'binding' in locals():
+                store.native_owner_diagnostics(*binding, native_observation=cleaned_obs)
+            else:
+                store.update(task['id'], native_observation=cleaned_obs)
         store.update(task['id'], native_phase='unknown', native_workers='unknown' if submitted else 'not_submitted')
         return TurnResult('unknown', None, None, note)
     finally:

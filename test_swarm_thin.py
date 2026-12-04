@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import sqlite3
 import sys
 import tempfile
@@ -13,7 +14,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from bridge import Store
+from bridge import Origin, Store
 from collab import Collaboration
 from agy_native import _classify_swarm_slice
 from runner import run_task
@@ -45,6 +46,11 @@ def _wait_until(predicate, msg='Expected state did not arrive', timeout=20.0):
             return
         time.sleep(0.01)
     raise AssertionError(msg)
+
+
+def _obs_matches(c, client, task_id, *, reason, last_success_at):
+    obs = c.status(client, task_id).get('native_observation') or {}
+    return obs.get('response_pending_reason') == reason and obs.get('last_success_at') == last_success_at
 
 
 def _advance_fake_clock(clock, c, client, task_id, target, *, step=50.0):
@@ -283,10 +289,7 @@ class SwarmThinTests(unittest.TestCase):
             with self.subTest(case=label), patch.dict(os.environ, env_patch), \
                     patch('agy_native.time', timer), self.workspace('board-working') as (root, c, client, task, thread):
                 _wait_until(
-                    lambda: (
-                        c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                        and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
-                    ),
+                    lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                     f'{label}: handoff_only at T=0 not observed',
                 )
                 _advance_fake_clock(clock, c, client, task['id'], before_grace)
@@ -333,6 +336,7 @@ _CONTINUITY_FAKE_AGY = textwrap.dedent("""\
     import json
     import os
     from pathlib import Path
+    import select
     import sys
     import time
 
@@ -1002,7 +1006,7 @@ _CONTINUITY_FAKE_AGY = textwrap.dedent("""\
                             },
                         },
                     ]
-                elif mode == 'interim_public_text':
+                elif mode in {'interim_public_text', 'dialogue_inflight_outcome'}:
                     events = [
                         {
                             'sessionUpdate': 'user_message_chunk',
@@ -1132,6 +1136,25 @@ _CONTINUITY_FAKE_AGY = textwrap.dedent("""\
                             'content': {'type': 'text', 'text': 'Dialogue terminal resolved: ALPHA|BETA\\n'},
                         },
                     ])
+                elif mode == 'dialogue_inflight_outcome':
+                    (root / 'dialogue_started').touch()
+                    while not (root / 'release_dialogue').exists() and not (root / 'cancelled').exists():
+                        if select.select([sys.stdin], [], [], 0.01)[0]:
+                            pending = sys.stdin.readline()
+                            if not pending:
+                                break
+                            pmsg = json.loads(pending)
+                            with (root / 'requests.jsonl').open('a') as f:
+                                f.write(json.dumps(pmsg) + '\\n')
+                            if pmsg.get('method') == 'session/cancel':
+                                (root / 'cancelled').touch()
+                                break
+                    outcome = os.environ.get('SWARM_TEST_DIALOGUE_OUTCOME', 'rpc_error')
+                    if outcome == 'rpc_error':
+                        send({'id': msg['id'], 'error': {'code': -32000, 'message': 'dialogue rejected by fixture'}})
+                    elif outcome == 'non_end_turn':
+                        send({'id': msg['id'], 'result': {'stopReason': 'refusal'}})
+                    continue
             for ev in events:
                 sess['history'].append(ev)
                 if ev.get('sessionUpdate') != 'user_message_chunk':
@@ -1483,10 +1506,7 @@ class SwarmContinuityTests(unittest.TestCase):
             os.environ, SWARM_TEST_WITH_WORKING_STATUS='1'
         ), patch('agy_native.time', timer), self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
             self._until(
-                lambda: (
-                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
-                ),
+                lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
             )
             _advance_fake_clock(clock, c, client, task['id'], 79.0)
             self.assertEqual(
@@ -1540,10 +1560,7 @@ class SwarmContinuityTests(unittest.TestCase):
             os.environ, SWARM_TEST_WITH_WORKING_STATUS='0'
         ), patch('agy_native.time', timer), self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
             self._until(
-                lambda: (
-                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
-                ),
+                lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
             )
             _advance_fake_clock(clock, c, client, task['id'], 119.0)
             self.assertEqual(
@@ -1568,10 +1585,7 @@ class SwarmContinuityTests(unittest.TestCase):
                 patch('agy_native.time', timer), \
                 self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
             self._until(
-                lambda: (
-                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
-                ),
+                lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                 'add-only handoff_only at T=0 not observed',
             )
             _advance_fake_clock(clock, c, client, task['id'], 119.0)
@@ -1596,10 +1610,7 @@ class SwarmContinuityTests(unittest.TestCase):
         with patch('agy_native.time', timer), \
                 self.continuity_workspace('dialogue_redispatch') as (root, c, client, task, thread):
             self._until(
-                lambda: (
-                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
-                ),
+                lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                 'wave 1 handoff_only at T=0 not observed',
             )
             _advance_fake_clock(clock, c, client, task['id'], 119.0)
@@ -1626,10 +1637,7 @@ class SwarmContinuityTests(unittest.TestCase):
             )
             clock[0] = 130.1
             self._until(
-                lambda: (
-                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1130.1
-                ),
+                lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1130.1),
                 'wave 2 did not settle back into native_handoff_only',
             )
             _advance_fake_clock(clock, c, client, task['id'], 249.0)
@@ -1681,10 +1689,7 @@ class SwarmContinuityTests(unittest.TestCase):
                     patch('agy_native.time', timer), \
                     self.continuity_workspace('periodic_working_polls') as (root, c, client, task, thread):
                 self._until(
-                    lambda: (
-                        c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                        and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
-                    ),
+                    lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                     f'{label}: handoff_only at T=0 not observed',
                 )
                 self._inject_working_polls(clock, root, c, client, task['id'], poll_times)
@@ -1734,10 +1739,7 @@ class SwarmContinuityTests(unittest.TestCase):
                 patch('agy_native.time', timer), \
                 self.continuity_workspace('periodic_working_polls') as (root, c, client, task, thread):
             self._until(
-                lambda: (
-                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
-                ),
+                lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
             )
             self._inject_working_polls(clock, root, c, client, task['id'], (80.0, 160.0, 240.0))
             _advance_fake_clock(clock, c, client, task['id'], 299.0)
@@ -1758,10 +1760,7 @@ class SwarmContinuityTests(unittest.TestCase):
                     patch('agy_native.time', timer), \
                     self.continuity_workspace('terminal_status_progress') as (root, c, client, task, thread):
                 self._until(
-                    lambda: (
-                        c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                        and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
-                    ),
+                    lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                 )
                 _advance_fake_clock(clock, c, client, task['id'], 99.0)
                 self.assertEqual([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')], [])
@@ -1794,10 +1793,7 @@ class SwarmContinuityTests(unittest.TestCase):
                     patch('agy_native.time', timer), \
                     self.continuity_workspace('terminal_status_progress') as (root, c, client, task, thread):
                 self._until(
-                    lambda: (
-                        c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                        and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
-                    ),
+                    lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
                 )
                 _advance_fake_clock(clock, c, client, task['id'], 99.0)
                 clock[0] = 100.0
@@ -1824,10 +1820,7 @@ class SwarmContinuityTests(unittest.TestCase):
                 patch('agy_native.time', timer), \
                 self.continuity_workspace('interim_public_text') as (root, c, client, task, thread):
             self._until(
-                lambda: (
-                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
-                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
-                ),
+                lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
             )
             _advance_fake_clock(clock, c, client, task['id'], 99.0)
             self.assertEqual([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')], [])
@@ -1852,4 +1845,219 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertIs(notices[0]['needs_coordinator_action'], True)
             self.assertEqual(notices[0]['pending_reason'], 'native_handoff_only')
             self.assertIn('waiting for your input', notices[0]['text'].lower())
+            self.assertEqual(c.status(client, task['id'])['state'], 'running')
+
+    def test_completed_and_closed_clear_response_pending_reason(self):
+        with self.continuity_workspace('multiline_wait') as (root, c, client, task, thread):
+            self._until(
+                lambda: (c.status(client, task['id']).get('native_observation') or {}).get('response_pending_reason') == 'native_handoff_only',
+            )
+            (root / 'release_wakeup').touch()
+            thread.join(20)
+            self.assertFalse(thread.is_alive())
+            completed = c.status(client, task['id'])
+            self.assertEqual(completed['state'], 'completed', completed.get('settlement_note'))
+            self.assertIn('native_result', completed)
+            obs = completed.get('native_observation') or {}
+            self.assertIsNone(obs.get('response_pending_reason'))
+            self.assertIs(obs.get('input_available'), False)
+            rec_completed = c.recovery_status(client, task['id'])
+            self.assertIsNone(rec_completed['diagnostic']['native_diagnostic']['response_pending_reason'])
+
+            closed = c.close(client, task['id'])
+            self.assertEqual(closed['state'], 'closed')
+            self.assertIsNone((closed.get('native_observation') or {}).get('response_pending_reason'))
+            rec_closed = c.recovery_status(client, task['id'])
+            self.assertIsNone(rec_closed['diagnostic']['native_diagnostic']['response_pending_reason'])
+
+    def test_dialogue_inflight_and_rpc_failure_clear_response_pending_reason(self):
+        for outcome in ('rpc_error', 'non_end_turn'):
+            with self.subTest(outcome=outcome), patch.dict(
+                os.environ, {'SWARM_TEST_DIALOGUE_OUTCOME': outcome}
+            ), self.continuity_workspace('dialogue_inflight_outcome') as (root, c, client, task, thread):
+                self._until(
+                    lambda: (c.status(client, task['id']).get('native_observation') or {}).get('response_pending_reason') == 'native_handoff_only',
+                )
+                with self.assertRaises(ValueError):
+                    c.dialogue(client, task['id'], 'wrong turn', expected_turn=99, command_id='bad-turn')
+                pre = c.status(client, task['id'])
+                self.assertEqual(pre.get('interaction_seq'), 0)
+                self.assertEqual((pre.get('native_observation') or {}).get('response_pending_reason'), 'native_handoff_only')
+
+                c.dialogue(client, task['id'], 'check outcome', expected_turn=1, command_id='dlg-1')
+                self._until(
+                    lambda: (root / 'dialogue_started').exists()
+                    and c.status(client, task['id']).get('commands', {}).get('dlg-1', {}).get('status') == 'send_started',
+                )
+                inflight = c.status(client, task['id'])
+                self.assertEqual(inflight['state'], 'running')
+                self.assertEqual(inflight['interaction_seq'], 1)
+                self.assertIsNone((inflight.get('native_observation') or {}).get('response_pending_reason'))
+                rec_inflight = c.recovery_status(client, task['id'])
+                self.assertIsNone(rec_inflight['diagnostic']['native_diagnostic']['response_pending_reason'])
+
+                (root / 'release_dialogue').touch()
+                thread.join(20)
+                self.assertFalse(thread.is_alive())
+                final = c.status(client, task['id'])
+                self.assertEqual(final['state'], 'unknown', final.get('settlement_note'))
+                obs = final.get('native_observation') or {}
+                self.assertIsNone(obs.get('response_pending_reason'))
+                self.assertIs(obs.get('input_available'), False)
+                rec_final = c.recovery_status(client, task['id'])
+                self.assertIsNone(rec_final['diagnostic']['native_diagnostic']['response_pending_reason'])
+
+    def test_cancelled_and_closed_clear_response_pending_reason(self):
+        with self.continuity_workspace('cancel_while_waiting') as (root, c, client, task, thread):
+            self._until(
+                lambda: (c.status(client, task['id']).get('native_observation') or {}).get('response_pending_reason') == 'native_handoff_only',
+            )
+            c.cancel(client, task['id'])
+            thread.join(20)
+            self.assertFalse(thread.is_alive())
+            cancelled = c.status(client, task['id'])
+            self.assertEqual(cancelled['state'], 'cancelled')
+            obs = cancelled.get('native_observation') or {}
+            self.assertIsNone(obs.get('response_pending_reason'))
+            self.assertIs(obs.get('input_available'), False)
+            rec_cancelled = c.recovery_status(client, task['id'])
+            self.assertIsNone(rec_cancelled['diagnostic']['native_diagnostic']['response_pending_reason'])
+
+            closed = c.close(client, task['id'])
+            self.assertEqual(closed['state'], 'closed')
+            self.assertIsNone((closed.get('native_observation') or {}).get('response_pending_reason'))
+            rec_closed = c.recovery_status(client, task['id'])
+            self.assertIsNone(rec_closed['diagnostic']['native_diagnostic']['response_pending_reason'])
+
+    def test_store_claim_cancel_end_and_close_atomically_clear_response_pending_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / 'tasks.db')
+            origin = Origin('hermes', 's1', 'k1')
+
+            def make_active_task(prompt):
+                t = store.create(origin, 'local', 'agy', directory, prompt, False)
+                t = store.claim_launch(t['id'], 1, 1)
+                t = store.update(
+                    t['id'],
+                    state='running',
+                    agy_swarm='native',
+                    runner_pid=os.getpid(),
+                    native_session_id='sess-' + t['id'],
+                )
+                store.native_input_open(t['id'], 1, t['launch_id'], 1)
+                return t
+
+            t_claim = make_active_task('claim test')
+            store.update(
+                t_claim['id'],
+                native_observation={'turn': 1, 'input_available': True, 'response_pending_reason': 'native_handoff_only'},
+            )
+            store.dialogue(t_claim['id'], origin, 'follow up', expected_turn=1, command_id='dlg-claim')
+            claimed = store.native_dialogue_claim(t_claim['id'], 1, t_claim['launch_id'], 1)
+            self.assertIsNotNone(claimed)
+            after_claim = store.get(t_claim['id'])
+            self.assertNotIn('response_pending_reason', after_claim['native_observation'])
+            self.assertEqual(after_claim['native_observation']['turn'], 1)
+            self.assertIs(after_claim['native_observation']['input_available'], True)
+
+            t_cancel = make_active_task('cancel test')
+            cleanup_token = store.native_cleanup_owner(t_cancel['id'], 1, t_cancel['launch_id'], 1)
+            store.request_cancel(t_cancel['id'], origin)
+            store.update(
+                t_cancel['id'],
+                native_observation={'turn': 1, 'input_available': True, 'response_pending_reason': 'native_handoff_only'},
+            )
+            sealed = store.native_cancel_seal(t_cancel['id'], 1, t_cancel['launch_id'], 1)
+            self.assertNotIn('response_pending_reason', sealed['native_observation'])
+            self.assertEqual(sealed['native_observation']['turn'], 1)
+            self.assertIs(sealed['native_observation']['input_available'], True)
+            after_seal = store.get(t_cancel['id'])
+            self.assertNotIn('response_pending_reason', after_seal['native_observation'])
+            self.assertEqual(after_seal['native_observation']['turn'], 1)
+            self.assertIs(after_seal['native_observation']['input_available'], True)
+
+            store.update(
+                t_cancel['id'],
+                native_observation={'turn': 1, 'input_available': True, 'response_pending_reason': 'board_navigation_only'},
+            )
+            store.native_cleanup_commit(
+                t_cancel['id'], 1, t_cancel['launch_id'], 1, cleanup_token,
+                dict(
+                    kind='verified-cancellation',
+                    task=t_cancel['id'],
+                    turn=1,
+                    launch_id=t_cancel['launch_id'],
+                    epoch=1,
+                    session_id=t_cancel['native_session_id'],
+                    cancel_id=sealed['native_cancel_id'],
+                    session_unloaded=True,
+                    workers='delegated_observed',
+                    all_descendants_proven_stopped=False,
+                ),
+            )
+            after_commit = store.get(t_cancel['id'])
+            self.assertEqual(after_commit['state'], 'cancelled')
+            self.assertNotIn('response_pending_reason', after_commit['native_observation'])
+            self.assertEqual(after_commit['native_observation']['turn'], 1)
+            self.assertIs(after_commit['native_observation']['input_available'], False)
+
+            t_end = make_active_task('input end test')
+            store.update(
+                t_end['id'],
+                native_observation={'turn': 1, 'input_available': True, 'response_pending_reason': 'board_navigation_only'},
+            )
+            store.native_input_end(t_end['id'], 1, t_end['launch_id'], 1)
+            after_end = store.get(t_end['id'])
+            self.assertNotIn('response_pending_reason', after_end['native_observation'])
+            self.assertEqual(after_end['native_observation']['turn'], 1)
+            self.assertIs(after_end['native_observation']['input_available'], False)
+
+            for success, expected_state in ((True, 'closed'), (False, 'unknown')):
+                t_close = store.create(origin, 'local', 'agy', directory, f'close {success}', False)
+                store.update(
+                    t_close['id'],
+                    state='completed',
+                    native_observation={'turn': 1, 'input_available': False, 'response_pending_reason': 'native_handoff_only'},
+                )
+                store.begin_close(t_close['id'], origin)
+                self.assertTrue(store.finish_close(t_close['id'], 1, success))
+                after_close = store.get(t_close['id'])
+                self.assertEqual(after_close['state'], expected_state)
+                self.assertNotIn('response_pending_reason', after_close['native_observation'])
+                self.assertEqual(after_close['native_observation']['turn'], 1)
+                self.assertIs(after_close['native_observation']['input_available'], False)
+
+    def test_ceiling_notice_after_worker_completed_does_not_claim_still_running(self):
+        clock, timer = _make_fake_clock()
+        with patch.dict(os.environ, {'CALL_CLI_HANDOFF_CEILING': '200', 'SWARM_TEST_TERMINAL_STATUS': 'completed'}), \
+                patch('agy_native.time', timer), \
+                self.continuity_workspace('terminal_status_progress') as (root, c, client, task, thread):
+            self._until(
+                lambda: _obs_matches(c, client, task['id'], reason='native_handoff_only', last_success_at=1000.0),
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 99.0)
+            self.assertEqual([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')], [])
+            clock[0] = 100.0
+            (root / 'trigger_terminal').touch()
+            self._until(lambda: (root / 'settled_terminal').exists())
+            _advance_fake_clock(clock, c, client, task['id'], 199.0)
+            self.assertEqual([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')], [])
+
+            clock[0] = 200.0
+            self._until(
+                lambda: len([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]) == 1,
+                'ceiling notice did not fire at 200.0s',
+            )
+            notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+            self.assertEqual(len(notices), 1)
+            self.assertIs(notices[0]['needs_coordinator_action'], True)
+            self.assertEqual(notices[0]['pending_reason'], 'native_handoff_only')
+            lower = notices[0]['text'].lower()
+            self.assertIn('no final public answer', lower)
+            self.assertNotIn('still running', lower)
+            self.assertIn('200s since handoff', lower)
+
+            _advance_fake_clock(clock, c, client, task['id'], 225.0)
+            notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+            self.assertEqual(len(notices), 1)
             self.assertEqual(c.status(client, task['id'])['state'], 'running')
