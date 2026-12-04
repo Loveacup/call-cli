@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -11,8 +12,18 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from bridge import Store
 from collab import Collaboration
 from runner import run_task
+
+
+@contextlib.contextmanager
+def _in_process_ro_connect(self):
+    """Avoid Apple libsqlite3 same-process ?mode=ro + BEGIN IMMEDIATE disk I/O errors in threaded tests."""
+    with contextlib.closing(sqlite3.connect(self.path, timeout=15)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA query_only=ON')
+        yield db
 
 
 class TeamworkThinTests(unittest.TestCase):
@@ -26,7 +37,9 @@ class TeamworkThinTests(unittest.TestCase):
             with patch.dict(os.environ,PATH=str(root)+os.pathsep+os.environ['PATH'],
                     AGY_NATIVE_FIXTURE=directory,AGY_TEAMWORK_THIN=fault), \
                     patch('updates.DEFAULT_LOCK_ROOT',root/'locks'), \
-                    patch('updates.ensure_current',return_value={'decision':'fixture'}),contextlib.redirect_stdout(io.StringIO()):
+                    patch('updates.ensure_current',return_value={'decision':'fixture'}), \
+                    patch.object(Store, 'ro_connect', _in_process_ro_connect), \
+                    contextlib.redirect_stdout(io.StringIO()):
                 c=Collaboration(root/'tasks.db',launch=lambda task:None)
                 client=c.connect('hermes')['client_id']
                 fields={'model':'gemini-pro-orchestrator','agy_mode':'teamwork'} if explicit else {'model':'oct'}
@@ -36,11 +49,11 @@ class TeamworkThinTests(unittest.TestCase):
                 thread.start()
                 try: yield root,c,client,task,thread
                 finally:
-                    if thread.is_alive(): c.cancel(client,task['id']);thread.join(5)
+                    if thread.is_alive(): c.cancel(client,task['id']);thread.join(20)
                     self.assertFalse(thread.is_alive())
 
     def until(self, predicate):
-        deadline=time.monotonic()+4
+        deadline=time.monotonic()+20
         while time.monotonic()<deadline:
             if predicate(): return
             time.sleep(.01)
@@ -74,7 +87,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.until(lambda:c.status(client,task['id'])['commands']['revision']['status']=='returned')
             self.assertEqual(c.status(client,task['id'])['state'],'running')
             (root/'finish').touch()
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'completed',status.get('settlement_note'))
@@ -109,7 +122,7 @@ class TeamworkThinTests(unittest.TestCase):
                 expected_turn=1,command_id='revision')
             self.until(lambda:c.status(client,task['id'])['commands']['revision']['status']=='returned')
             (root/'finish').touch()
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive(),'Old incomplete interview blocked the returned failure report')
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'completed',status.get('settlement_note'))
@@ -141,7 +154,7 @@ class TeamworkThinTests(unittest.TestCase):
             c.dialogue(client,task['id'],'Confirm failure',expected_turn=1,command_id='answer-new',question_id=question['token'])
             self.until(lambda:c.status(client,task['id'])['commands']['answer-new']['status']=='returned')
             (root/'finish').touch()
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'completed',status.get('settlement_note'))
@@ -150,7 +163,7 @@ class TeamworkThinTests(unittest.TestCase):
 
     def test_missing_teamwork_advertisement_never_falls_back_to_swarm(self):
         with self.workspace('no-command',explicit=True) as (root,c,client,task,thread):
-            thread.join(4)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'unknown')
@@ -160,12 +173,13 @@ class TeamworkThinTests(unittest.TestCase):
     def test_delegation_without_public_question_or_final_remains_observable_and_cancel_is_single(self):
         with self.workspace() as (root,c,client,task,thread):
             self.until(lambda:any(e['kind']=='answer' for e in c.events(client,task['id'])))
+            self.until(lambda:c.status(client,task['id']).get('native_observation',{}).get('response_pending_reason')=='native_handoff_only')
             time.sleep(.2)
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'running',status.get('settlement_note'))
             self.assertEqual(status['native_observation']['response_pending_reason'],'native_handoff_only')
             c.cancel(client,task['id'])
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'cancelled')
@@ -186,7 +200,7 @@ class TeamworkThinTests(unittest.TestCase):
                 question_id=question,command_id='answer')
             self.until(lambda:(root/'dialogue-active').exists())
             c.cancel(client,task['id'])
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'cancelled')
@@ -253,7 +267,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertEqual(q5_events[0]['interaction_seq'],0)
             q5=q5_events[0]['token']
             c.dialogue(client,task['id'],'confirm Q5 scope',expected_turn=1,command_id='ans-5',question_id=q5)
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             final=c.status(client,task['id'])
             self.assertEqual(final['state'],'completed',final.get('settlement_note'))
@@ -295,7 +309,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertFalse(any(r.get('method')=='session/close' for r in self.requests(root)))
 
             c.dialogue(client,task['id'],'confirm Q5',expected_turn=1,command_id='ans-5',question_id=q5)
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             final=c.status(client,task['id'])
             self.assertEqual(final['state'],'completed',final.get('settlement_note'))
@@ -317,7 +331,7 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertEqual(c.status(client,task['id'])['questions'],[])
             c.dialogue(client,task['id'],'reviewed defaults despite tool before user chunk',
                 expected_turn=1,command_id='reviewed-unbound',blocker_interaction_seq=0)
-            thread.join(2.5)
+            thread.join(20)
             self.assertFalse(thread.is_alive(),'Explicit blocker supersede dialogue after intervening tool_call remained blocked')
             final=c.status(client,task['id'])
             self.assertEqual(final['state'],'completed',final.get('settlement_note'))
@@ -360,7 +374,7 @@ class TeamworkThinTests(unittest.TestCase):
             # 3) Explicit blocker_interaction_seq=0 settles and allows idempotent close()
             c.dialogue(client,task['id'],'Reviewed earlier audience/scope fragment at interaction 0; apply defaults.',
                 expected_turn=1,command_id='explicit-supersede',blocker_interaction_seq=0)
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             final=c.status(client,task['id'])
             self.assertEqual(final['state'],'completed',final.get('settlement_note'))
@@ -406,7 +420,7 @@ class TeamworkThinTests(unittest.TestCase):
             # 3) Explicit blocker_interaction_seq=0 settles without synthetic token answer in answers
             c.dialogue(client,task['id'],'Explicit review of interaction 0 fragment: confirm Q1-Q5 scope defaults.',
                 expected_turn=1,command_id='ans-5',blocker_interaction_seq=0)
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             final=c.status(client,task['id'])
             self.assertEqual(final['state'],'completed',final.get('settlement_note'))

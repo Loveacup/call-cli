@@ -1721,6 +1721,7 @@ def run_native(store, task, emit, policy):
             handoff_announced = False
             handoff_first_seen = None
             last_progress_at = None
+            pending_reason_cleared = False
             def _note_handoff_progress():
                 """Anchor initial handoff timestamp once and advance semantic progress."""
                 nonlocal handoff_first_seen, last_progress_at
@@ -2329,6 +2330,10 @@ def run_native(store, task, emit, policy):
                 hist_diag_val = getattr(owner, 'last_history_diagnostic', None) or prior_obs.get('history_diagnostic')
                 if hist_diag_val is not None:
                     obs_payload['history_diagnostic'] = hist_diag_val
+                if (not pending_reason_cleared and prior_obs.get('response_pending_reason')
+                        and not obs_payload['pending_tools'] and not obs_payload['question_ids']
+                        and not obs_payload['question_blockers']):
+                    obs_payload['response_pending_reason'] = prior_obs['response_pending_reason']
                 # Persist only reconciled successful loads, never partial RPC updates.
                 store.update(task['id'], native_snapshot=[e for e in effective_history if e['sessionUpdate'] != 'user_message_chunk'],
                     native_permission_decisions=owner.permission_decisions,
@@ -2370,6 +2375,7 @@ def run_native(store, task, emit, policy):
                     handoff_first_seen = None
                     last_progress_at = None
                     workers_fresh = False
+                    pending_reason_cleared = True
                     dialogue_live = []
                     def publish_dialogue(update):
                         nonlocal last_visible, quiet_reviews
@@ -2629,16 +2635,18 @@ def run_native(store, task, emit, policy):
                                 history_diagnostic=owner.last_history_diagnostic,
                             )
                     if board_hint or handoff_only:
-                        observation = store.get(task['id']).get('native_observation', {})
-                        pending_reason = ('board_navigation_only' if board_hint
-                                          else 'native_handoff_only')
-                        observation['response_pending_reason'] = pending_reason
-                        store.update(task['id'],native_observation=observation)
                         grace_now = time.monotonic()
                         if handoff_first_seen is None:
                             handoff_first_seen = grace_now
                         if last_progress_at is None:
                             last_progress_at = handoff_first_seen
+                        pending_reason = ('board_navigation_only' if board_hint
+                                          else 'native_handoff_only')
+                        pending_reason_cleared = False
+                        if obs_payload.get('response_pending_reason') != pending_reason:
+                            observation = store.get(task['id']).get('native_observation', {})
+                            observation['response_pending_reason'] = pending_reason
+                            store.update(task['id'], native_observation=observation)
                         delegated = (
                             has_delegation
                             or workers_fresh
@@ -2676,6 +2684,11 @@ def run_native(store, task, emit, policy):
                         time.sleep(.1)
                         continue
                     if not result_decoder.final_answer.strip():
+                        if obs_payload.get('response_pending_reason') is not None:
+                            pending_reason_cleared = True
+                            observation = dict(store.get(task['id']).get('native_observation', {}))
+                            observation.pop('response_pending_reason', None)
+                            store.update(task['id'], native_observation=observation)
                         review()
                         owner.drain_pending(check_cancel=check_cancel)
                         time.sleep(.1)

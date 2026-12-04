@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import textwrap
@@ -12,9 +13,19 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from bridge import Store
 from collab import Collaboration
 from agy_native import _classify_swarm_slice
 from runner import run_task
+
+
+@contextlib.contextmanager
+def _in_process_ro_connect(self):
+    """Avoid Apple libsqlite3 same-process ?mode=ro + BEGIN IMMEDIATE disk I/O errors in threaded tests."""
+    with contextlib.closing(sqlite3.connect(self.path, timeout=15)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA query_only=ON')
+        yield db
 
 
 def _make_fake_clock():
@@ -27,7 +38,7 @@ def _make_fake_clock():
     return clock, timer
 
 
-def _wait_until(predicate, msg='Expected state did not arrive', timeout=5.0):
+def _wait_until(predicate, msg='Expected state did not arrive', timeout=20.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
@@ -61,7 +72,9 @@ class SwarmThinTests(unittest.TestCase):
             executable.chmod(0o700)
             with patch.dict(os.environ,PATH=str(root)+os.pathsep+os.environ['PATH'],AGY_NATIVE_FIXTURE=directory,
                     AGY_SWARM_THIN=fault), patch('updates.DEFAULT_LOCK_ROOT',root/'locks'), \
-                    patch('updates.ensure_current',return_value={'decision':'fixture'}),contextlib.redirect_stdout(io.StringIO()):
+                    patch('updates.ensure_current',return_value={'decision':'fixture'}), \
+                    patch.object(Store, 'ro_connect', _in_process_ro_connect), \
+                    contextlib.redirect_stdout(io.StringIO()):
                 c=Collaboration(root/'tasks.db',launch=lambda task:None)
                 client=c.connect('hermes')['client_id']
                 task=c.start(client,agent='agy',model='ocs',cwd=directory,prompt='Write the requested short result',write=True)
@@ -69,12 +82,12 @@ class SwarmThinTests(unittest.TestCase):
                 thread.start()
                 try:yield root,c,client,task,thread
                 finally:
-                    if thread.is_alive():c.cancel(client,task['id']);thread.join(5)
+                    if thread.is_alive():c.cancel(client,task['id']);thread.join(20)
                     self.assertFalse(thread.is_alive())
 
     def test_native_public_answer_without_member_receipts_completes_and_closes(self):
         with self.workspace() as (root,c,client,task,thread):
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'completed',status.get('settlement_note'))
@@ -90,11 +103,11 @@ class SwarmThinTests(unittest.TestCase):
 
     def test_question_answer_and_revision_stay_on_original_owner(self):
         with self.workspace('question') as (root,c,client,task,thread):
-            deadline=time.monotonic()+4
+            deadline=time.monotonic()+20
             while not c.status(client,task['id']).get('questions') and time.monotonic()<deadline: time.sleep(.01)
             question=c.status(client,task['id'])['questions'][0]
             c.dialogue(client,task['id'],'use revised label',expected_turn=1,command_id='revision',question_id=question)
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'completed',status.get('settlement_note'))
@@ -110,11 +123,11 @@ class SwarmThinTests(unittest.TestCase):
 
     def test_cancel_is_forwarded_once_without_business_or_member_cleanup_replay(self):
         with self.workspace('block') as (root,c,client,task,thread):
-            deadline=time.monotonic()+4
+            deadline=time.monotonic()+20
             while not (root/'active').exists() and time.monotonic()<deadline: time.sleep(.01)
             self.assertTrue((root/'active').exists())
             c.cancel(client,task['id'])
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'cancelled')
@@ -131,7 +144,7 @@ class SwarmThinTests(unittest.TestCase):
     def test_fatal_and_empty_response_never_become_success(self):
         for fault in ('fatal','empty'):
             with self.subTest(fault=fault),self.workspace(fault) as (root,c,client,task,thread):
-                thread.join(5)
+                thread.join(20)
                 self.assertFalse(thread.is_alive())
                 status=c.status(client,task['id'])
                 self.assertEqual(status['state'],'unknown')
@@ -140,7 +153,7 @@ class SwarmThinTests(unittest.TestCase):
 
     def test_missing_swarm_command_never_sends_plain_prompt(self):
         with self.workspace('no-command') as (root,c,client,task,thread):
-            thread.join(4)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'unknown')
@@ -150,47 +163,47 @@ class SwarmThinTests(unittest.TestCase):
 
     def test_active_public_tool_retains_owner_and_writer_until_result(self):
         with self.workspace('async') as (root,c,client,task,thread):
-            deadline=time.monotonic()+4
+            deadline=time.monotonic()+20
             while not any(e['kind']=='stage' for e in c.events(client,task['id'])) and time.monotonic()<deadline: time.sleep(.01)
             self.assertEqual(c.status(client,task['id'])['state'],'running')
             other=c.connect('hermes')['client_id']
             with self.assertRaises(PermissionError): c.events(other,task['id'])
             with self.assertRaises(ValueError): c.start(client,prompt='writer conflict',cwd=str(root),write=True)
             (root/'finish').touch()
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             self.assertEqual(c.status(client,task['id'])['state'],'completed')
             self.assertEqual((root/'result.txt').read_text(),'initial')
 
     def test_enriched_old_tool_does_not_erase_complete_public_answer(self):
         with self.workspace('enrich') as (root,c,client,task,thread):
-            thread.join(4)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             self.assertEqual(c.status(client,task['id'])['state'],'completed')
 
     def test_late_old_answer_cannot_complete_unanswered_revision(self):
         with self.workspace('late-old') as (root,c,client,task,thread):
-            deadline=time.monotonic()+4
+            deadline=time.monotonic()+20
             while not c.status(client,task['id']).get('questions') and time.monotonic()<deadline: time.sleep(.01)
             q=c.status(client,task['id'])['questions'][0]
             c.dialogue(client,task['id'],'new requirement',expected_turn=1,command_id='new',question_id=q)
-            deadline=time.monotonic()+4
+            deadline=time.monotonic()+20
             while c.status(client,task['id'])['commands']['new']['status']!='returned' and time.monotonic()<deadline: time.sleep(.01)
             time.sleep(.3)
             self.assertEqual(c.status(client,task['id'])['state'],'running')
             self.assertNotIn('native_cleanup',c.status(client,task['id']))
-            c.cancel(client,task['id']);thread.join(4)
+            c.cancel(client,task['id']);thread.join(20)
 
     def test_unterminated_background_final_answer_is_published_before_completion(self):
         with self.workspace('replay-no-newline') as (root,c,client,task,thread):
-            thread.join(4)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             self.assertEqual(c.status(client,task['id'])['state'],'completed')
             self.assertEqual([e['text'] for e in c.events(client,task['id']) if e['kind']=='answer'],['Native final replay'])
 
     def test_board_working_progress_keeps_owner_and_accepts_revision_until_final_result(self):
         with self.workspace('board-working') as (root,c,client,task,thread):
-            deadline=time.monotonic()+4
+            deadline=time.monotonic()+20
             while not any('Run /swarm board' in e['text'] for e in c.events(client,task['id'])) and time.monotonic()<deadline: time.sleep(.01)
             time.sleep(.2)
             status=c.status(client,task['id'])
@@ -201,7 +214,7 @@ class SwarmThinTests(unittest.TestCase):
             requests=[json.loads(line) for line in (root/'requests.jsonl').read_text().splitlines()]
             self.assertFalse(any(r.get('method')=='session/close' for r in requests))
             c.dialogue(client,task['id'],'return actual revised result',expected_turn=1,command_id='actual')
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             self.assertEqual(c.status(client,task['id'])['state'],'completed')
             self.assertEqual((root/'result.txt').read_text(),'revised')
@@ -210,7 +223,7 @@ class SwarmThinTests(unittest.TestCase):
     def test_stage_only_and_board_only_each_keep_dialogue_open(self):
         for fault in ('status-working','board-only'):
             with self.subTest(fault=fault),self.workspace(fault) as (root,c,client,task,thread):
-                deadline=time.monotonic()+4
+                deadline=time.monotonic()+20
                 while not any(e['kind']=='stage' if fault=='status-working' else e['kind']=='answer' for e in c.events(client,task['id'])):
                     if time.monotonic()>deadline: self.fail('Native progress missing')
                     time.sleep(.01)
@@ -220,13 +233,13 @@ class SwarmThinTests(unittest.TestCase):
                 self.assertTrue(status['native_input']['accepting'])
                 self.assertNotIn('native_cleanup',status)
                 c.dialogue(client,task['id'],'return final revised result',expected_turn=1,command_id='finish')
-                thread.join(5)
+                thread.join(20)
                 self.assertEqual(c.status(client,task['id'])['state'],'completed')
                 self.assertEqual((root/'result.txt').read_text(),'revised')
 
     def test_handoff_only_announces_required_action_once_and_keeps_waiting(self):
         with self.workspace('board-only') as (root,c,client,task,thread):
-            deadline=time.monotonic()+4
+            deadline=time.monotonic()+20
             notices=[]
             while time.monotonic()<deadline:
                 notices=[e for e in c.events(client,task['id'])
@@ -252,7 +265,7 @@ class SwarmThinTests(unittest.TestCase):
 
     def test_working_status_suppresses_handoff_action_notice(self):
         with self.workspace('board-working') as (root,c,client,task,thread):
-            deadline=time.monotonic()+4
+            deadline=time.monotonic()+20
             while c.status(client,task['id']).get('native_observation',{}).get('response_pending_reason')!='native_handoff_only' and time.monotonic()<deadline:
                 time.sleep(.01)
             self.assertEqual(c.status(client,task['id']).get('native_observation',{}).get('response_pending_reason'),'native_handoff_only')
@@ -295,7 +308,7 @@ class SwarmThinTests(unittest.TestCase):
 
     def test_normal_final_answer_may_mention_board_instruction(self):
         with self.workspace('final-board-mention') as (root,c,client,task,thread):
-            thread.join(4)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status=c.status(client,task['id'])
             self.assertEqual(status['state'],'completed')
@@ -304,12 +317,12 @@ class SwarmThinTests(unittest.TestCase):
 
     def test_new_status_observation_supersedes_historical_working(self):
         with self.workspace('status-new-id') as (root,c,client,task,thread):
-            deadline=time.monotonic()+4
+            deadline=time.monotonic()+20
             while not any(e['kind']=='answer' for e in c.events(client,task['id'])) and time.monotonic()<deadline: time.sleep(.01)
             time.sleep(.15)
             self.assertEqual(c.status(client,task['id'])['state'],'running')
             c.dialogue(client,task['id'],'return final revised result',expected_turn=1,command_id='finish')
-            thread.join(4)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             self.assertEqual(c.status(client,task['id'])['state'],'completed')
             self.assertEqual(c.close(client,task['id'])['state'],'closed')
@@ -1152,6 +1165,7 @@ class SwarmContinuityTests(unittest.TestCase):
                 SWARM_CONTINUITY_MODE=mode,
             ), patch('updates.DEFAULT_LOCK_ROOT', root / 'locks'), \
                patch('updates.ensure_current', return_value={'decision': 'fixture'}), \
+               patch.object(Store, 'ro_connect', _in_process_ro_connect), \
                contextlib.redirect_stdout(io.StringIO()):
                 c = Collaboration(root / 'tasks.db', launch=lambda task: None)
                 client = c.connect('hermes')['client_id']
@@ -1174,11 +1188,13 @@ class SwarmContinuityTests(unittest.TestCase):
                 finally:
                     if thread.is_alive():
                         c.cancel(client, task['id'])
-                        thread.join(5)
+                        thread.join(20)
                     self.assertFalse(thread.is_alive())
 
     def _until(self, predicate, msg='Expected state did not arrive'):
-        deadline = time.monotonic() + 5
+        # 20s not 5s: these waits only need the runner thread to reach a checkpoint, and a
+        # loaded machine (load avg ~5) misses 5s deadlines on assertions that were never wrong.
+        deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             if predicate():
                 return
@@ -1210,7 +1226,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertNotIn('report to @coordinator', prompt)
 
             (root / 'release_wakeup').touch()
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status = c.status(client, task['id'])
             self.assertEqual(status['state'], 'completed', status.get('settlement_note'))
@@ -1232,7 +1248,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertEqual(c.status(client, task['id'])['state'], 'running')
             self.assertFalse((root / 'result.txt').exists())
             (root / 'release_wakeup').touch()
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status = c.status(client, task['id'])
             self.assertEqual(status['state'], 'completed', status.get('settlement_note'))
@@ -1259,7 +1275,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertFalse(any(r.get('method') == 'session/close' for r in self._requests(root)))
 
             (root / 'release_wakeup').touch()
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             final = c.status(client, task['id'])
             self.assertEqual(final['state'], 'completed', final.get('settlement_note'))
@@ -1283,7 +1299,7 @@ class SwarmContinuityTests(unittest.TestCase):
                     lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
                 )
                 c.dialogue(client, task['id'], 'collect now', expected_turn=1, command_id='resolve-now')
-                thread.join(5)
+                thread.join(20)
                 self.assertFalse(thread.is_alive())
                 final = c.status(client, task['id'])
                 self.assertEqual(final['state'], 'completed', final.get('settlement_note'))
@@ -1324,7 +1340,7 @@ class SwarmContinuityTests(unittest.TestCase):
                 self.assertFalse(any(r.get('method') == 'session/close' for r in self._requests(root)))
 
                 (root / 'release_wakeup').touch()
-                thread.join(5)
+                thread.join(20)
                 self.assertFalse(thread.is_alive())
                 final = c.status(client, task['id'])
                 self.assertEqual(final['state'], 'completed', final.get('settlement_note'))
@@ -1353,7 +1369,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertFalse(any(r.get('method') == 'session/close' for r in self._requests(root)))
 
             (root / 'release_wakeup_2').touch()
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             final = c.status(client, task['id'])
             self.assertEqual(final['state'], 'completed', final.get('settlement_note'))
@@ -1381,7 +1397,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertFalse(any(r.get('method') == 'session/close' for r in self._requests(root)))
 
             (root / 'release_wakeup_2').touch()
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             final = c.status(client, task['id'])
             self.assertEqual(final['state'], 'completed', final.get('settlement_note'))
@@ -1405,7 +1421,7 @@ class SwarmContinuityTests(unittest.TestCase):
             time.sleep(0.15)
             self.assertEqual(c.status(client, task['id'])['state'], 'running')
             (root / 'release_wakeup_2').touch()
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             final = c.status(client, task['id'])
             self.assertEqual(final['state'], 'completed', final.get('settlement_note'))
@@ -1418,7 +1434,7 @@ class SwarmContinuityTests(unittest.TestCase):
                 lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
             )
             c.cancel(client, task['id'])
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status = c.status(client, task['id'])
             self.assertEqual(status['state'], 'cancelled')
@@ -1430,7 +1446,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertEqual(c.close(client, task['id'])['state'], 'closed')
 
         with self.continuity_workspace('failed_add') as (root, c, client, task, thread):
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status = c.status(client, task['id'])
             self.assertEqual(status['state'], 'completed', status.get('settlement_note'))
@@ -1447,7 +1463,7 @@ class SwarmContinuityTests(unittest.TestCase):
                         lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
                     )
                     (root / 'release_wakeup').touch()
-                thread.join(5)
+                thread.join(20)
                 self.assertFalse(thread.is_alive())
                 status = c.status(client, task['id'])
                 self.assertEqual(status['state'], 'unknown', status.get('settlement_note'))
@@ -1608,9 +1624,12 @@ class SwarmContinuityTests(unittest.TestCase):
                 lambda: c.status(client, task['id'])['commands']['rev-gamma']['status'] == 'returned',
                 'wave 2 dialogue did not return',
             )
-            _advance_fake_clock(clock, c, client, task['id'], 130.1)
+            clock[0] = 130.1
             self._until(
-                lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
+                lambda: (
+                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1130.1
+                ),
                 'wave 2 did not settle back into native_handoff_only',
             )
             _advance_fake_clock(clock, c, client, task['id'], 249.0)
@@ -1725,7 +1744,7 @@ class SwarmContinuityTests(unittest.TestCase):
             self.assertEqual([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')], [])
             clock[0] = 300.0
             (root / 'trigger_final_answer').touch()
-            thread.join(5)
+            thread.join(20)
             self.assertFalse(thread.is_alive())
             status = c.status(client, task['id'])
             self.assertEqual(status['state'], 'completed', status.get('settlement_note'))
@@ -1793,7 +1812,7 @@ class SwarmContinuityTests(unittest.TestCase):
                     )
                 clock[0] = 180.0
                 (root / 'trigger_final_answer').touch()
-                thread.join(5)
+                thread.join(20)
                 self.assertFalse(thread.is_alive())
                 status = c.status(client, task['id'])
                 self.assertEqual(status['state'], 'completed', status.get('settlement_note'))

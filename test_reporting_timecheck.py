@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -21,6 +22,15 @@ from events import (
     classify_event_delivery,
 )
 from runner import run_task
+
+
+@contextlib.contextmanager
+def _in_process_ro_connect(self):
+    """Avoid Apple libsqlite3 same-process ?mode=ro + BEGIN IMMEDIATE disk I/O errors in threaded tests."""
+    with contextlib.closing(sqlite3.connect(self.path, timeout=15)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA query_only=ON')
+        yield db
 
 
 def _write_fake_acpx_harness(root: Path):
@@ -338,7 +348,8 @@ class ReviewTrackerTests(unittest.TestCase):
             with patch.dict(os.environ, {'PATH': str(root) + os.pathsep + os.environ['PATH'], 'A2_FAKE_ROOT': str(root)}), \
                     patch('updates.ensure_current', return_value={'decision': 'current'}), \
                     patch('updates.DEFAULT_LOCK_ROOT', root / 'locks'), \
-                    patch('acpx_backend.time', SimpleNamespace(monotonic=lambda: now[0])):
+                    patch('acpx_backend.time', SimpleNamespace(monotonic=lambda: now[0])), \
+                    patch.object(Store, 'ro_connect', _in_process_ro_connect):
                 store = Store(root / 'tasks.db')
                 origin = Origin('test', 's1', 'k1')
                 task = store.create(origin, 'local', 'omp', str(root), 'CHURN_BLOCK', False)
@@ -346,7 +357,8 @@ class ReviewTrackerTests(unittest.TestCase):
                 task = store.claim_launch(task['id'], 1, 1)
 
                 def wait_for(pred):
-                    deadline = time.monotonic() + 5
+                    # 20s not 5s: wait for the runner thread to reach a checkpoint; 5s flakes under load.
+                    deadline = time.monotonic() + 20
                     while time.monotonic() < deadline:
                         if pred():
                             return
@@ -361,7 +373,10 @@ class ReviewTrackerTests(unittest.TestCase):
                     fut = pool.submit(run_task, store.path, task['id'], turn=1, launch_id=task['launch_id'], epoch=1)
                     try:
                         wait_for(lambda: (root / ('started-' + task['session'])).exists())
-                        time.sleep(.2)
+                        wait_for(lambda: any(
+                            e['kind'] == 'diagnostic' and e.get('reason_code') == 'acceptance_observed'
+                            for e in store.events(task['id'], origin)
+                        ))
                         for idx, ts in enumerate((100.0, 350.0, 595.0), 1):
                             now[0] = ts
                             (root / ('tool-' + task['session'])).write_text(json.dumps({
@@ -390,11 +405,11 @@ class ReviewTrackerTests(unittest.TestCase):
                         self.assertTrue(second['substantive_progress'])
 
                         store.request_cancel(task['id'], origin)
-                        self.assertEqual(fut.result(timeout=5), 0)
+                        self.assertEqual(fut.result(timeout=20), 0)
                     finally:
                         if not fut.done():
                             store.request_cancel(task['id'], origin)
-                            fut.result(timeout=5)
+                            fut.result(timeout=20)
 
     def test_agy_dynamic_review_tracker_handles_quiet_tool_churn_only_and_checkpoint(self):
         class FakeOwner:
