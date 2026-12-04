@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from collab import Collaboration
@@ -419,3 +420,42 @@ class TeamworkThinTests(unittest.TestCase):
             self.assertEqual(retried['state'],'completed')
             self.assertEqual(c.close(client,task['id'])['state'],'closed')
             self.assertEqual(c.close(client,task['id'])['state'],'closed')
+
+    def test_teamwork_invoke_subagent_respects_grace_then_fires_once(self):
+        for fault in ('interview', 'replay-only'):
+            clock = [0.0]
+            timer = SimpleNamespace(
+                monotonic=lambda: clock[0],
+                time=lambda: 1000.0 + clock[0],
+                sleep=time.sleep,
+            )
+            with self.subTest(fault=fault), patch('agy_native.time', timer), \
+                    self.workspace(fault) as (root, c, client, task, thread):
+                self.until(
+                    lambda: (
+                        c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                        and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
+                    )
+                )
+                for target in (50.0, 100.0, 119.0, 119.5):
+                    clock[0] = target
+                    self.until(
+                        lambda exp=1000.0 + target: c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == exp
+                    )
+                self.assertEqual(
+                    [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                    [],
+                    f'{fault}: needs_coordinator_action must stay suppressed within teamwork grace',
+                )
+                clock[0] = 120.0
+                self.until(lambda: any(e.get('needs_coordinator_action') for e in c.events(client, task['id'])))
+                for target in (125.0, 125.5):
+                    clock[0] = target
+                    self.until(
+                        lambda exp=1000.0 + target: c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == exp
+                    )
+                notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+                self.assertEqual(len(notices), 1)
+                self.assertIs(notices[0]['needs_coordinator_action'], True)
+                self.assertEqual(notices[0]['pending_reason'], 'native_handoff_only')
+                self.assertEqual(c.status(client, task['id'])['state'], 'running')

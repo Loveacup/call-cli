@@ -9,11 +9,47 @@ import tempfile
 import textwrap
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from collab import Collaboration
 from agy_native import _classify_swarm_slice
 from runner import run_task
+
+
+def _make_fake_clock():
+    clock = [0.0]
+    timer = SimpleNamespace(
+        monotonic=lambda: clock[0],
+        time=lambda: 1000.0 + clock[0],
+        sleep=time.sleep,
+    )
+    return clock, timer
+
+
+def _wait_until(predicate, msg='Expected state did not arrive', timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError(msg)
+
+
+def _advance_fake_clock(clock, c, client, task_id, target, *, step=50.0):
+    while clock[0] < target:
+        nxt = min(target, clock[0] + step)
+        clock[0] = nxt
+        _wait_until(
+            lambda exp=1000.0 + nxt: c.status(client, task_id).get('native_observation', {}).get('last_success_at') == exp,
+            f'Fake clock did not observe pass at {nxt}',
+        )
+    settle = target + 0.5
+    clock[0] = settle
+    _wait_until(
+        lambda exp=1000.0 + settle: c.status(client, task_id).get('native_observation', {}).get('last_success_at') == exp,
+        f'Fake clock did not complete pass after {target}',
+    )
 
 class SwarmThinTests(unittest.TestCase):
     @contextlib.contextmanager
@@ -224,6 +260,38 @@ class SwarmThinTests(unittest.TestCase):
             notices=[e for e in c.events(client,task['id']) if e.get('needs_coordinator_action')]
             self.assertEqual(notices,[],'needs_coordinator_action must not fire while worker status is working')
             self.assertEqual(c.status(client,task['id'])['state'],'running')
+
+    def test_swarm_working_status_grace_expires_without_new_slices(self):
+        for label, env_patch, before_grace, at_grace, settle_after in (
+            ('default_grace', {}, 119.0, 120.0, 125.0),
+            ('env_override', {'CALL_CLI_HANDOFF_GRACE': '30'}, 29.0, 30.0, 35.0),
+        ):
+            clock, timer = _make_fake_clock()
+            with self.subTest(case=label), patch.dict(os.environ, env_patch), \
+                    patch('agy_native.time', timer), self.workspace('board-working') as (root, c, client, task, thread):
+                _wait_until(
+                    lambda: (
+                        c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                        and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
+                    ),
+                    f'{label}: handoff_only at T=0 not observed',
+                )
+                _advance_fake_clock(clock, c, client, task['id'], before_grace)
+                self.assertEqual(
+                    [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                    [],
+                    f'{label}: needs_coordinator_action fired before grace expired at {before_grace}s',
+                )
+                clock[0] = at_grace
+                _wait_until(
+                    lambda: any(e.get('needs_coordinator_action') for e in c.events(client, task['id'])),
+                    f'{label}: needs_coordinator_action did not fire after grace expired at {at_grace}s',
+                )
+                _advance_fake_clock(clock, c, client, task['id'], settle_after)
+                notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+                self.assertEqual(len(notices), 1)
+                self.assertIs(notices[0]['needs_coordinator_action'], True)
+                self.assertEqual(c.status(client, task['id'])['state'], 'running')
 
     def test_normal_final_answer_may_mention_board_instruction(self):
         with self.workspace('final-board-mention') as (root,c,client,task,thread):
@@ -1258,50 +1326,171 @@ class SwarmContinuityTests(unittest.TestCase):
                     self.assertEqual(c.close(client, task['id'])['state'], 'unknown')
 
     def test_handoff_action_notice_suppressed_while_workers_fresh_and_fires_once_when_quiet(self):
+        clock, timer = _make_fake_clock()
         with self.subTest(with_working_status=True), patch.dict(
             os.environ, SWARM_TEST_WITH_WORKING_STATUS='1'
-        ), self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
+        ), patch('agy_native.time', timer), self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
             self._until(
-                lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
+                lambda: (
+                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
+                ),
             )
-            time.sleep(0.25)
+            _advance_fake_clock(clock, c, client, task['id'], 79.0)
             self.assertEqual(
                 [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
                 [],
-                'needs_coordinator_action must not fire at T=0 while worker status is working',
+                'needs_coordinator_action must not fire at T<=79 while worker status is working',
             )
 
+            clock[0] = 80.0
             (root / 'release_wakeup_1').touch()
             self._until(
                 lambda: any('Left is still working.' in e['text'] for e in c.events(client, task['id']) if e['kind'] == 'answer'),
             )
-            time.sleep(0.25)
+            clock[0] = 80.5
+            self._until(
+                lambda: c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1080.5,
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 150.0)
             self.assertEqual(
                 [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
                 [],
-                'needs_coordinator_action must remain suppressed when wakeup slice reports fresh working status',
+                'needs_coordinator_action must remain suppressed past 120s after wakeup refreshed working status at T=80',
             )
 
+            clock[0] = 160.0
             (root / 'release_wakeup_2').touch()
             self._until(
-                lambda: any(e.get('needs_coordinator_action') for e in c.events(client, task['id'])),
-                'quiet handoff did not emit needs_coordinator_action',
+                lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'board_navigation_only',
             )
-            time.sleep(0.25)
+            _advance_fake_clock(clock, c, client, task['id'], 199.0)
+            self.assertEqual(
+                [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                [],
+                'needs_coordinator_action must remain suppressed until 120s after last working refresh (T=200)',
+            )
+
+            clock[0] = 200.6
+            self._until(
+                lambda: any(e.get('needs_coordinator_action') for e in c.events(client, task['id'])),
+                'quiet handoff did not emit needs_coordinator_action after grace expired',
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 205.0)
+            notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+            self.assertEqual(len(notices), 1)
+            self.assertIs(notices[0]['needs_coordinator_action'], True)
+            self.assertEqual(notices[0]['pending_reason'], 'board_navigation_only')
+            self.assertEqual(c.status(client, task['id'])['state'], 'running')
+
+        clock, timer = _make_fake_clock()
+        with self.subTest(with_working_status=False), patch.dict(
+            os.environ, SWARM_TEST_WITH_WORKING_STATUS='0'
+        ), patch('agy_native.time', timer), self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
+            self._until(
+                lambda: (
+                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
+                ),
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 119.0)
+            self.assertEqual(
+                [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                [],
+                'needs_coordinator_action must stay suppressed within grace when add-only handoff is active',
+            )
+            clock[0] = 120.0
+            self._until(
+                lambda: any(e.get('needs_coordinator_action') for e in c.events(client, task['id'])),
+                'handoff without working status did not emit needs_coordinator_action after grace',
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 125.0)
             notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
             self.assertEqual(len(notices), 1)
             self.assertIs(notices[0]['needs_coordinator_action'], True)
             self.assertEqual(c.status(client, task['id'])['state'], 'running')
 
-        with self.subTest(with_working_status=False), patch.dict(
-            os.environ, SWARM_TEST_WITH_WORKING_STATUS='0'
-        ), self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
+    def test_swarm_add_only_without_status_respects_grace_then_fires_once(self):
+        clock, timer = _make_fake_clock()
+        with patch.dict(os.environ, SWARM_TEST_WITH_WORKING_STATUS='0'), \
+                patch('agy_native.time', timer), \
+                self.continuity_workspace('handoff_working_toggle') as (root, c, client, task, thread):
+            self._until(
+                lambda: (
+                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
+                ),
+                'add-only handoff_only at T=0 not observed',
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 119.0)
+            self.assertEqual(
+                [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                [],
+                'needs_coordinator_action must stay suppressed within grace for add-only swarm handoff',
+            )
+            clock[0] = 120.0
             self._until(
                 lambda: any(e.get('needs_coordinator_action') for e in c.events(client, task['id'])),
-                'handoff without working status did not emit needs_coordinator_action',
+                'add-only swarm handoff did not emit needs_coordinator_action after grace expired',
             )
-            time.sleep(0.25)
+            _advance_fake_clock(clock, c, client, task['id'], 125.0)
             notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
             self.assertEqual(len(notices), 1)
             self.assertIs(notices[0]['needs_coordinator_action'], True)
+            self.assertEqual(c.status(client, task['id'])['state'], 'running')
+
+    def test_dialogue_rearms_handoff_notice_for_second_wave_silence(self):
+        clock, timer = _make_fake_clock()
+        with patch('agy_native.time', timer), \
+                self.continuity_workspace('dialogue_redispatch') as (root, c, client, task, thread):
+            self._until(
+                lambda: (
+                    c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only'
+                    and c.status(client, task['id']).get('native_observation', {}).get('last_success_at') == 1000.0
+                ),
+                'wave 1 handoff_only at T=0 not observed',
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 119.0)
+            self.assertEqual(
+                [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')],
+                [],
+                'wave 1 must not fire before grace expires',
+            )
+            clock[0] = 120.0
+            self._until(
+                lambda: len([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]) == 1,
+                'wave 1 did not emit first needs_coordinator_action after grace',
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 125.0)
+            wave1_notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+            self.assertEqual(len(wave1_notices), 1)
+            self.assertEqual(wave1_notices[0]['interaction_seq'], 0)
+
+            clock[0] = 130.0
+            c.dialogue(client, task['id'], 'change left to GAMMA', expected_turn=1, command_id='rev-gamma')
+            self._until(
+                lambda: c.status(client, task['id'])['commands']['rev-gamma']['status'] == 'returned',
+                'wave 2 dialogue did not return',
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 130.1)
+            self._until(
+                lambda: c.status(client, task['id']).get('native_observation', {}).get('response_pending_reason') == 'native_handoff_only',
+                'wave 2 did not settle back into native_handoff_only',
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 249.0)
+            self.assertEqual(
+                len([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]),
+                1,
+                'wave 2 fired before second-wave grace expired',
+            )
+            clock[0] = 250.2
+            self._until(
+                lambda: len([e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]) == 2,
+                'wave 2 did not rearm and emit second needs_coordinator_action after grace',
+            )
+            _advance_fake_clock(clock, c, client, task['id'], 255.0)
+            notices = [e for e in c.events(client, task['id']) if e.get('needs_coordinator_action')]
+            self.assertEqual(len(notices), 2)
+            self.assertEqual([n['interaction_seq'] for n in notices], [0, 1])
+            self.assertTrue(all(n['needs_coordinator_action'] is True for n in notices))
             self.assertEqual(c.status(client, task['id'])['state'], 'running')

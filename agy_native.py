@@ -74,6 +74,7 @@ pending_question,
 snapshot,
 snapshot_tolerant)
 import json
+import math
 import re
 import os
 import selectors
@@ -101,6 +102,26 @@ COMMAND_ADVERTISE_SETTLE_TIMEOUT = 0.5
 # A turn that shows no visible progress for this many consecutive review windows is
 # declared stalled rather than poked forever; see review() below.
 MAX_QUIET_REVIEWS = 3
+
+
+def _parse_handoff_grace(raw, default=120.0):
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = float(raw)
+    except ValueError:
+        return default
+    return val if math.isfinite(val) and val >= 0 else default
+
+
+HANDOFF_GRACE = _parse_handoff_grace(os.environ.get('CALL_CLI_HANDOFF_GRACE'), 120.0)
+
+
+def _handoff_grace():
+    raw = os.environ.get('CALL_CLI_HANDOFF_GRACE')
+    if raw is not None and raw.strip():
+        return _parse_handoff_grace(raw, float(HANDOFF_GRACE))
+    return float(HANDOFF_GRACE)
 
 
 
@@ -1689,6 +1710,7 @@ def run_native(store, task, emit, policy):
             started_at = last_notice = last_visible = time.monotonic()
             quiet_reviews = 0
             handoff_announced = False
+            handoff_first_seen = None
             def review():
                 nonlocal last_notice, quiet_reviews
                 now = time.monotonic()
@@ -1745,6 +1767,7 @@ def run_native(store, task, emit, policy):
             _harvest_post_message_wake_ids(live_updates, previous_public, wake_post_tool_ids)
             applied_handoff_ids = set()
             applied_status_ids = set()
+            grace_refreshed_status_ids = set()
             swarm_handoff_observed = False
             workers_fresh = False
             # A completed handoff RPC and its foreground acknowledgement are not
@@ -1767,6 +1790,8 @@ def run_native(store, task, emit, policy):
                     elif fg_slice['has_fresh_terminal_status']:
                         swarm_handoff_observed = False
                     workers_fresh = fg_slice['has_fresh_working_status']
+                    if workers_fresh:
+                        handoff_first_seen = time.monotonic()
                     response_floor = previous_public if fg_slice['interim'] else []
                 else:
                     workers_fresh = False
@@ -1779,6 +1804,7 @@ def run_native(store, task, emit, policy):
                         applied_handoff_ids.add(tid)
                     elif _is_completed_swarm_status(e):
                         applied_status_ids.add(tid)
+                        grace_refreshed_status_ids.add(tid)
             else:
                 response_floor = []
             if response_floor:
@@ -2323,6 +2349,9 @@ def run_native(store, task, emit, policy):
                     pre_dialogue_history = list(history)
                     prev_interaction = current_interaction
                     current_interaction = entry['interaction_seq']
+                    handoff_announced = False
+                    handoff_first_seen = None
+                    workers_fresh = False
                     dialogue_live = []
                     def publish_dialogue(update):
                         nonlocal last_visible, quiet_reviews
@@ -2399,6 +2428,8 @@ def run_native(store, task, emit, policy):
                             elif d_slice['has_fresh_terminal_status']:
                                 swarm_handoff_observed = False
                             workers_fresh = d_slice['has_fresh_working_status']
+                            if workers_fresh:
+                                handoff_first_seen = time.monotonic()
                             response_floor = dialogue_public if d_slice['interim'] else []
                         else:
                             workers_fresh = False
@@ -2411,6 +2442,7 @@ def run_native(store, task, emit, policy):
                                 applied_handoff_ids.add(tid)
                             elif _is_completed_swarm_status(e):
                                 applied_status_ids.add(tid)
+                                grace_refreshed_status_ids.add(tid)
                     else:
                         response_floor = []
                     if response_floor:
@@ -2479,6 +2511,8 @@ def run_native(store, task, emit, policy):
                         elif load_slice['has_fresh_terminal_status']:
                             swarm_handoff_observed = False
                         workers_fresh = load_slice['has_fresh_working_status']
+                        if workers_fresh:
+                            handoff_first_seen = time.monotonic()
                         for e in response_history:
                             tid = e.get('toolCallId')
                             if not tid:
@@ -2487,6 +2521,7 @@ def run_native(store, task, emit, policy):
                                 applied_handoff_ids.add(tid)
                             elif _is_completed_swarm_status(e):
                                 applied_status_ids.add(tid)
+                                grace_refreshed_status_ids.add(tid)
                         if load_slice['interim']:
                             response_floor = [
                                 e for e in full_response_history if e.get('sessionUpdate') != 'user_message_chunk'
@@ -2505,6 +2540,17 @@ def run_native(store, task, emit, policy):
                         )
                         if status_only['has_fresh_working_status']:
                             workers_fresh = True
+                            base_idx = len(full_response_history) - len(response_history)
+                            fresh_keys = {
+                                e.get('toolCallId') or ('_pos', current_interaction, base_idx + idx)
+                                for idx, e in enumerate(response_history)
+                                if _is_completed_swarm_status(e)
+                                and e.get('native_work_pending') is True
+                                and e.get('toolCallId') not in applied_status_ids
+                            }
+                            if fresh_keys - grace_refreshed_status_ids:
+                                grace_refreshed_status_ids.update(fresh_keys)
+                                handoff_first_seen = time.monotonic()
                         elif status_only['has_fresh_terminal_status']:
                             workers_fresh = False
                 #   Settlement: build the result decoder, decide whether the turn is finished, and
@@ -2539,11 +2585,11 @@ def run_native(store, task, emit, policy):
                     # This native response is navigation/progress, not the requested result.
                     board_hint = is_board_navigation_only(result_decoder.final_answer)
                     handoff_only = bool(response_floor) and not result_decoder.final_answer.strip()
+                    has_delegation = any(
+                        e.get('sessionUpdate') == 'tool_call' and e.get('title') in ({'swarm'} | handoff_names)
+                        for e in turn_history
+                    )
                     if not resumed_boundary_confirmed:
-                        has_delegation = any(
-                            e.get('sessionUpdate') == 'tool_call' and e.get('title') in ({'swarm'} | handoff_names)
-                            for e in turn_history
-                        )
                         result_decoder.stop_reason = 'end_turn'
                         diag_note = outcome_note(result_decoder, 0, 'completed')
                         if (
@@ -2561,7 +2607,18 @@ def run_native(store, task, emit, policy):
                                           else 'native_handoff_only')
                         observation['response_pending_reason'] = pending_reason
                         store.update(task['id'],native_observation=observation)
-                        if not handoff_announced and not workers_fresh:
+                        grace_now = time.monotonic()
+                        if handoff_first_seen is None:
+                            handoff_first_seen = grace_now
+                        delegated = (
+                            has_delegation
+                            or workers_fresh
+                            or any(
+                                _is_handoff_tool(e, mode, wake_post_tool_ids=wake_post_tool_ids)
+                                for e in (*full_response_history, *response_floor)
+                            )
+                        )
+                        if not handoff_announced and (not delegated or grace_now - handoff_first_seen >= _handoff_grace()):
                             handoff_announced = True
                             # Nobody watches the event stream: a quiet notice stays invisible and the
                             # turn waits for days. Announce the required action once, loudly, then
