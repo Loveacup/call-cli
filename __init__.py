@@ -13,6 +13,7 @@ from .collab import close_isolated_worktree, converge_task, create_start_task
 from .backends import BACKENDS, prepare_start
 from .skills import SKILLS_SCHEMA
 from .recovery import FINALIZING_OPERATIONS, diagnostic_projection, lost_runner_settlement_projection, recovery_card, resource_recovery_projection
+from .pulse import build_process_shape
 
 _COMPACT_TASK_ACTIONS = frozenset({'list', 'status', 'close'})
 
@@ -183,7 +184,11 @@ class Coordinator:
             note='Intervention pending cancellation settlement; inspect status for settlement, then retry intervene with the same command_id to resume' if status=='pending' else f'Intervention status: {status or "none"}'
             return {'task':task,'note':note}
         if action=='status':
-            res={'task':task}
+            status_task = (
+                {**task, 'process_shape': build_process_shape(task, store.events(task['id'], origin))}
+                if args.get('detail', 'compact') == 'compact' else task
+            )
+            res={'task':status_task}
             if (task.get('intervention',{}).get('status')=='pending'
                     and task['state'] in SETTLED_STATES
                     and store._same_principal(Origin(**task.get('controller',task['origin'])).key(),origin)):

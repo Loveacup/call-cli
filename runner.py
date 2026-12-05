@@ -15,6 +15,10 @@ try:
     from .events import classify_event_delivery
 except ImportError:
     from events import classify_event_delivery
+try:
+    from .pulse import build_process_shape
+except ImportError:
+    from pulse import build_process_shape
 
 
 
@@ -54,8 +58,23 @@ def run_task(db_path, task_id, *, turn=None, launch_id=None, epoch=None):
         tool_notices = decision['next_tool_notices']
         if not decision['deliver']:
             return
-        print(json.dumps(dict(task_id=task_id,event=kind,text=text[:4000],
-                              event_id=token,seq=seq,**dict({'recovery':recovery_card(task,db_path,seq,check_liveness=False)},**extra)), ensure_ascii=False),flush=True)
+        payload = dict(
+            task_id=task_id,
+            event=kind,
+            text=text[:4000],
+            event_id=token,
+            seq=seq,
+            **extra,
+        )
+        snapshot = None
+        if 'recovery' not in payload:
+            snapshot = store.get(task_id)
+            payload['recovery'] = recovery_card(snapshot, db_path, seq, check_liveness=False)
+        if kind == 'stage' and extra.get('quiet_notice') is True:
+            if snapshot is None:
+                snapshot = store.get(task_id)
+            payload['process_shape'] = build_process_shape(snapshot, store.events(task_id))
+        print(json.dumps(payload, ensure_ascii=False), flush=True)
     def emit(kind,text,**extra):
         nonlocal counter, answer_tail
         counter += 1
@@ -64,8 +83,7 @@ def run_task(db_path, task_id, *, turn=None, launch_id=None, epoch=None):
             answer_tail = (answer_tail + text + '\n')[-1000:]
         seq = store.event(task_id,token,kind,text,turn=turn,**extra)
         if seq:
-            snapshot = store.get(task_id)
-            publish(kind, text, token, seq, turn=turn, recovery=recovery_card(snapshot,db_path,seq,check_liveness=False), **extra)
+            publish(kind, text, token, seq, turn=turn, **extra)
     runner_identity = capture_runner_identity(turn=turn, launch_id=launch_id, epoch=epoch)
     # Claim exactly the queued turn; duplicate launches never replay provider work.
     with store.connect() as db:

@@ -91,6 +91,12 @@ class DependencyGraphTests(unittest.TestCase):
                     holders.append(path.name)
             self.assertEqual(holders, [owner], f'{symbol} must be declared only in {owner}')
 
+    def test_pulse_depends_only_on_events_and_has_no_bridge_edge(self):
+        mods = _product_modules()
+        self.assertLessEqual(_dependencies('pulse', mods), {'events'})
+        self.assertNotIn('pulse', _dependencies('bridge', mods))
+        self.assertNotIn('bridge', _dependencies('pulse', mods))
+
 
 if __name__ == '__main__':
     unittest.main()
