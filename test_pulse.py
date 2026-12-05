@@ -1,4 +1,5 @@
 import json
+import random
 import sqlite3
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 import bridge
 import events
+import oar_backend
 import pulse
 from origin import Origin
 
@@ -471,6 +473,463 @@ class StoreTsAndWalTests(unittest.TestCase):
                 evs = wal_store.events(t_wal["id"], self.origin)
                 self.assertEqual(len(evs), 1)
                 self.assertEqual(evs[0]["text"], "read pending")
+
+
+class ParserFixRegressionTests(unittest.TestCase):
+    def _decode_oar_tool_events(self, raw_events):
+        decoder = events.EventDecoder()
+        tool_names = {}
+        raw_texts = []
+        for raw_ev in raw_events:
+            for kind, text in oar_backend._feed_decoder(decoder, raw_ev, tool_names):
+                if kind == "tool":
+                    raw_texts.append(text)
+        parsed = [events.parse_tool_event(text) for text in raw_texts]
+        pulse_events = [{"kind": "tool", "text": text} for text in raw_texts]
+        return raw_texts, parsed, pulse_events
+
+    def test_case1_oar_write_edit_and_unknown(self):
+        with self.subTest(case="write_file_ok"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_w1", "tool": "write_file"},
+                {"kind": "tool_call_ended", "callId": "call_oar_w1", "result": "ok"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertEqual(p["kind"], "edit")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 1)
+
+        with self.subTest(case="edit_file_ok"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_e1", "tool": "edit_file"},
+                {"kind": "tool_call_ended", "callId": "call_oar_e1", "result": "ok"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertEqual(p["kind"], "edit")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 1)
+
+        with self.subTest(case="write_file_failed"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_wf1", "tool": "write_file"},
+                {"kind": "tool_call_ended", "callId": "call_oar_wf1", "result": "failed"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertEqual(p["kind"], "edit")
+            self.assertEqual(parsed[-1]["status"], "failed")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 0)
+
+        with self.subTest(case="natural_language_title_without_toolKind"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_nl1", "tool": "Write /tmp/foo.txt"},
+                {"kind": "tool_call_ended", "callId": "call_oar_nl1", "result": "ok"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertNotEqual(p["kind"], "other")
+                self.assertEqual(p["kind"], "")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 0)
+
+        with self.subTest(case="natural_language_title_with_toolKind_preserved"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_nl2", "tool": "Write /tmp/foo.txt", "toolKind": "edit"},
+                {"kind": "tool_call_ended", "callId": "call_oar_nl2", "result": "ok"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertEqual(p["kind"], "edit")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 1)
+
+        with self.subTest(case="mcp_server_tool_without_toolKind"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_mcp1", "tool": "write_file", "server": "mcp_srv"},
+                {"kind": "tool_call_ended", "callId": "call_oar_mcp1", "result": "ok"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertEqual(p["kind"], "")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 0)
+
+    def test_case2_omp_failed_edit(self):
+        cases = [
+            (
+                "edit_edit_pending_failed",
+                [
+                    {"kind": "tool", "text": "edit edit pending"},
+                    {"kind": "tool", "text": "failed"},
+                ],
+            ),
+            (
+                "edit_pending_in_progress_failed",
+                [
+                    {"kind": "tool", "text": "edit pending"},
+                    {"kind": "tool", "text": "in_progress"},
+                    {"kind": "tool", "text": "failed"},
+                ],
+            ),
+        ]
+        for label, evs in cases:
+            with self.subTest(case=label):
+                self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 0)
+
+    def test_case3_normal_completed_edits(self):
+        cases = [
+            (
+                "edit_edit_pending_completed",
+                [
+                    {"kind": "tool", "text": "edit edit pending"},
+                    {"kind": "tool", "text": "completed"},
+                ],
+                1,
+            ),
+            (
+                "edit_pending_in_progress_completed",
+                [
+                    {"kind": "tool", "text": "edit pending"},
+                    {"kind": "tool", "text": "in_progress"},
+                    {"kind": "tool", "text": "completed"},
+                ],
+                1,
+            ),
+            (
+                "one_completed_and_one_failed_edit",
+                [
+                    {"kind": "tool", "text": "edit edit pending"},
+                    {"kind": "tool", "text": "completed"},
+                    {"kind": "tool", "text": "edit edit pending"},
+                    {"kind": "tool", "text": "failed"},
+                ],
+                1,
+            ),
+        ]
+        for label, evs, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], expected)
+
+    def test_case4_non_edit_tools_unaffected(self):
+        _, parsed, oar_evs = self._decode_oar_tool_events([
+            {"kind": "tool_call_started", "callId": "call_oar_r1", "tool": "read_file"},
+            {"kind": "tool_call_ended", "callId": "call_oar_r1", "result": "ok"},
+            {"kind": "tool_call_started", "callId": "call_oar_s1", "tool": "swarm"},
+            {"kind": "tool_call_ended", "callId": "call_oar_s1", "result": "ok"},
+            {"kind": "tool_call_started", "callId": "call_oar_rb1", "tool": "read_board"},
+            {"kind": "tool_call_ended", "callId": "call_oar_rb1", "result": "ok"},
+        ])
+        self.assertEqual(
+            [p["label"] for p in parsed],
+            ["read_file", "read_file", "swarm", "swarm", "read_board", "read_board"],
+        )
+        for p in parsed:
+            self.assertNotIn(p["kind"], events.EDIT_TOOL_KINDS)
+
+        omp_read = events.parse_tool_event("read pending")
+        self.assertEqual(omp_read["label"], "read")
+        self.assertEqual(omp_read["kind"], "read")
+
+        evs = oar_evs + [
+            {"kind": "tool", "text": "read pending"},
+            {"kind": "tool", "text": "completed"},
+        ]
+        summary = pulse.summarize_events(evs)
+        self.assertEqual(summary["window_edit_tools"], 0)
+        self.assertEqual(summary["tools"]["read_file"], 1)
+        self.assertEqual(summary["tools"]["read"], 1)
+        self.assertEqual(summary["tools"]["swarm"], 1)
+        self.assertEqual(summary["tools"]["read_board"], 1)
+
+    def test_case5_concurrent_unkeyed_tools_and_unsettled_tracking(self):
+        base = 1_800_000_000.0
+
+        with self.subTest(case="mixed_open_with_failure_lifo_attribution_identity_unknown"):
+            # LIFO 归因，具体身份不可知：栈顶 edit 被 failed 弹出，另 1 条 edit 被 completed 弹出 -> window_edit_tools == 1。
+            evs = [
+                {"kind": "tool", "text": "read pending", "ts": base + 1.0},
+                {"kind": "tool", "text": "read pending", "ts": base + 2.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 3.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 4.0},
+                {"kind": "tool", "text": "failed", "ts": base + 5.0},
+                {"kind": "tool", "text": "completed", "ts": base + 6.0},
+                {"kind": "tool", "text": "completed", "ts": base + 7.0},
+                {"kind": "tool", "text": "completed", "ts": base + 8.0},
+            ]
+            summary = pulse.summarize_events(evs, window=900, now=base + 20.0)
+            self.assertEqual(summary["window_edit_tools"], 1)
+            self.assertEqual(summary.get("window_unsettled_tools"), 0)
+            self.assertEqual(summary.get("window_unattributed_failures"), 0)
+
+        with self.subTest(case="mixed_open_all_completed"):
+            evs = [
+                {"kind": "tool", "text": "read pending", "ts": base + 1.0},
+                {"kind": "tool", "text": "read pending", "ts": base + 2.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 3.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 4.0},
+                {"kind": "tool", "text": "completed", "ts": base + 5.0},
+                {"kind": "tool", "text": "completed", "ts": base + 6.0},
+                {"kind": "tool", "text": "completed", "ts": base + 7.0},
+                {"kind": "tool", "text": "completed", "ts": base + 8.0},
+            ]
+            summary = pulse.summarize_events(evs, window=900, now=base + 20.0)
+            self.assertEqual(summary["window_edit_tools"], 2)
+            self.assertEqual(summary.get("window_unsettled_tools"), 0)
+
+        with self.subTest(case="homogeneous_edits_one_failed_one_completed"):
+            evs = [
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 1.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 2.0},
+                {"kind": "tool", "text": "failed", "ts": base + 3.0},
+                {"kind": "tool", "text": "completed", "ts": base + 4.0},
+            ]
+            summary = pulse.summarize_events(evs, window=900, now=base + 20.0)
+            self.assertEqual(summary["window_edit_tools"], 1)
+            self.assertEqual(summary.get("window_unsettled_tools"), 0)
+
+        with self.subTest(case="homogeneous_four_edits_two_failed_two_completed"):
+            evs = [
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 1.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 2.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 3.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 4.0},
+                {"kind": "tool", "text": "failed", "ts": base + 5.0},
+                {"kind": "tool", "text": "failed", "ts": base + 6.0},
+                {"kind": "tool", "text": "completed", "ts": base + 7.0},
+                {"kind": "tool", "text": "completed", "ts": base + 8.0},
+            ]
+            summary = pulse.summarize_events(evs, window=900, now=base + 20.0)
+            self.assertEqual(summary["window_edit_tools"], 2)
+            self.assertEqual(summary.get("window_unsettled_tools"), 0)
+
+        with self.subTest(case="two_edits_all_failed"):
+            evs = [
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 1.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 2.0},
+                {"kind": "tool", "text": "failed", "ts": base + 3.0},
+                {"kind": "tool", "text": "failed", "ts": base + 4.0},
+            ]
+            summary = pulse.summarize_events(evs, window=900, now=base + 20.0)
+            self.assertEqual(summary["window_edit_tools"], 0)
+            self.assertEqual(summary.get("window_unsettled_tools"), 0)
+
+        with self.subTest(case="omp_read_read_failed_edit_completed_completed"):
+            evs = [
+                {"kind": "tool", "text": "read pending", "ts": base + 1.0},
+                {"kind": "tool", "text": "read pending", "ts": base + 2.0},
+                {"kind": "tool", "text": "failed", "ts": base + 3.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 4.0},
+                {"kind": "tool", "text": "completed", "ts": base + 5.0},
+                {"kind": "tool", "text": "completed", "ts": base + 6.0},
+            ]
+            summary = pulse.summarize_events(evs, window=900, now=base + 20.0)
+            self.assertEqual(summary["window_edit_tools"], 1)
+            self.assertEqual(summary.get("window_unsettled_tools"), 0)
+            self.assertEqual(summary.get("window_unattributed_failures"), 0)
+
+        with self.subTest(case="unterminated_edit_remains_counted_and_unsettled"):
+            evs = [
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 1.0},
+            ]
+            summary = pulse.summarize_events(evs, window=900, now=base + 20.0)
+            self.assertEqual(summary["window_edit_tools"], 1)
+            self.assertEqual(summary.get("window_unsettled_tools"), 1)
+
+        with self.subTest(case="orphan_failed_on_empty_stack_tracked"):
+            evs = [
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 1.0},
+                {"kind": "tool", "text": "completed", "ts": base + 2.0},
+                {"kind": "tool", "text": "failed", "ts": base + 3.0},
+                {"kind": "tool", "text": "failed", "ts": base + 10.0},
+            ]
+            summary = pulse.summarize_events(evs, window=900, now=base + 20.0)
+            self.assertEqual(summary["window_edit_tools"], 1)
+            self.assertEqual(summary.get("window_unsettled_tools"), 0)
+            self.assertEqual(summary.get("window_unattributed_failures"), 2)
+            self.assertEqual(summary.get("window_unattributed_failure_span_s"), 7.0)
+
+    def test_case6_unkeyed_lifo_stack_fuzz_property(self):
+        rng = random.Random(20261206)
+        base = 1_800_000_000.0
+        now = base + 100.0
+        cutoff = now - 900
+        tool_kinds = ("edit", "delete", "move", "read", "execute", "search")
+
+        def _start_text(kind):
+            if kind == "edit":
+                return rng.choice(("edit edit pending", "edit pending"))
+            return f"{kind} pending"
+
+        def _manual_lifo_sim(evs_list):
+            stack = []
+            recs = []
+            unattr_fail = 0
+            unattr_pts = []
+            n_terms = 0
+            n_completed = 0
+            for ev in evs_list:
+                ts = ev.get("ts")
+                in_w = (ts >= cutoff) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else True
+                txt = ev["text"]
+                if txt == "in_progress":
+                    if stack:
+                        top = stack[-1]
+                        top["in_window"] = top["in_window"] or in_w
+                        if top["status"] == "pending":
+                            top["status"] = "in_progress"
+                elif txt == "completed":
+                    n_terms += 1
+                    n_completed += 1
+                    if stack:
+                        top = stack.pop()
+                        top["in_window"] = top["in_window"] or in_w
+                        top["status"] = "completed"
+                elif txt == "failed":
+                    n_terms += 1
+                    if stack:
+                        top = stack.pop()
+                        top["in_window"] = top["in_window"] or in_w
+                        top["status"] = "failed"
+                    else:
+                        if in_w:
+                            unattr_fail += 1
+                            if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                                unattr_pts.append(ts)
+                else:
+                    parts = txt.split()
+                    rec = {"kind": parts[-2], "status": parts[-1], "in_window": in_w}
+                    recs.append(rec)
+                    stack.append(rec)
+            ref_unsettled = sum(1 for r in stack if r["in_window"])
+            ref_edit = sum(
+                1 for r in recs
+                if r["in_window"] and r["kind"] in events.EDIT_TOOL_KINDS and r["status"] != "failed"
+            )
+            ref_span = round(max(unattr_pts) - min(unattr_pts), 3) if unattr_fail > 0 and unattr_pts else None
+            return ref_edit, ref_unsettled, unattr_fail, ref_span, n_terms, n_completed
+
+        all_failed_terminated_positive_edits = 0
+        all_failed_checked = 0
+
+        for idx in range(2000):
+            mode = idx % 4
+            k = rng.randint(1, 4)
+            starts = [rng.choice(tool_kinds) for _ in range(k)]
+
+            if mode == 0:
+                # (a) Terminated batch-first (n_ends == n_starts, including explicit all-failed cases).
+                force_all_failed = (idx % 20 == 0)
+                if force_all_failed and not any(s in events.EDIT_TOOL_KINDS for s in starts):
+                    starts[rng.randrange(k)] = rng.choice(("edit", "delete", "move"))
+                end_statuses = (
+                    ["failed"] * k
+                    if force_all_failed
+                    else [rng.choice(("completed", "failed")) for _ in range(k)]
+                )
+                raw_texts = []
+                for kind in starts:
+                    raw_texts.append(_start_text(kind))
+                    if rng.random() < 0.25:
+                        raw_texts.append("in_progress")
+                raw_texts.extend(end_statuses)
+
+            elif mode == 1:
+                # (b) Valid interleaved terminated (n_ends == n_starts, prefix ends <= starts, including explicit all-failed).
+                force_all_failed = (idx % 20 == 1)
+                if force_all_failed and not any(s in events.EDIT_TOOL_KINDS for s in starts):
+                    starts[rng.randrange(k)] = rng.choice(("edit", "delete", "move"))
+                end_statuses = (
+                    ["failed"] * k
+                    if force_all_failed
+                    else [rng.choice(("completed", "failed")) for _ in range(k)]
+                )
+                raw_texts = []
+                next_start = 0
+                end_idx = 0
+                while next_start < k or end_idx < k:
+                    open_count = next_start - end_idx
+                    choices = []
+                    if next_start < k:
+                        choices.append("start")
+                    if open_count > 0:
+                        choices.append("end")
+                        if rng.random() < 0.25:
+                            choices.append("in_progress")
+                    action = rng.choice(choices)
+                    if action == "start":
+                        raw_texts.append(_start_text(starts[next_start]))
+                        next_start += 1
+                    elif action == "in_progress":
+                        raw_texts.append("in_progress")
+                    else:
+                        raw_texts.append(end_statuses[end_idx])
+                        end_idx += 1
+
+            elif mode == 2:
+                # (c) Partial / unterminated (n_ends < n_starts).
+                n_ends = rng.randint(0, k - 1)
+                end_statuses = [rng.choice(("completed", "failed")) for _ in range(n_ends)]
+                raw_texts = []
+                next_start = 0
+                end_idx = 0
+                while next_start < k or end_idx < n_ends:
+                    open_count = next_start - end_idx
+                    choices = []
+                    if next_start < k:
+                        choices.append("start")
+                    if open_count > 0 and end_idx < n_ends:
+                        choices.append("end")
+                    if open_count > 0 and rng.random() < 0.25:
+                        choices.append("in_progress")
+                    action = rng.choice(choices)
+                    if action == "start":
+                        raw_texts.append(_start_text(starts[next_start]))
+                        next_start += 1
+                    elif action == "in_progress":
+                        raw_texts.append("in_progress")
+                    else:
+                        raw_texts.append(end_statuses[end_idx])
+                        end_idx += 1
+
+            else:
+                # (d) ends > starts (including orphan failed on empty stack).
+                n_ends = rng.randint(k + 1, k + 4)
+                items = [_start_text(kind) for kind in starts] + [
+                    rng.choice(("completed", "failed")) for _ in range(n_ends)
+                ]
+                if idx % 16 == 3 and "failed" not in items:
+                    items[-1] = "failed"
+                for _ in range(rng.randint(0, 2)):
+                    items.append("in_progress")
+                rng.shuffle(items)
+                if idx % 16 == 3:
+                    # Force at least one orphan failed on empty stack at position 0.
+                    items.insert(0, "failed")
+                raw_texts = items
+
+            out_prefix = rng.randint(0, max(0, len(raw_texts) // 2)) if rng.random() < 0.2 else 0
+            evs = []
+            for j, txt in enumerate(raw_texts):
+                ts = (base - 2000.0 + j) if j < out_prefix else (base + 1.0 + j)
+                evs.append({"kind": "tool", "text": txt, "ts": ts})
+
+            ref_edit, ref_unsettled, ref_unattr_fail, ref_span, n_terms, n_completed = _manual_lifo_sim(evs)
+            summary = pulse.summarize_events(evs, window=900, now=now)
+
+            self.assertEqual(
+                (
+                    summary["window_edit_tools"],
+                    summary["window_unsettled_tools"],
+                    summary["window_unattributed_failures"],
+                    summary["window_unattributed_failure_span_s"],
+                ),
+                (ref_edit, ref_unsettled, ref_unattr_fail, ref_span),
+                f"LIFO mismatch at idx={idx}, mode={mode}, raw_texts={raw_texts}",
+            )
+            if ref_unsettled == 0 and n_terms > 0 and n_completed == 0:
+                all_failed_checked += 1
+                if summary["window_edit_tools"] > 0:
+                    all_failed_terminated_positive_edits += 1
+
+        self.assertGreater(all_failed_checked, 0)
+        self.assertEqual(all_failed_terminated_positive_edits, 0)
 
 
 if __name__ == "__main__":

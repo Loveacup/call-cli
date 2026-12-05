@@ -78,6 +78,9 @@ def summarize_events(events, *, window=900, now=None):
     tools = Counter()
     tool_calls = {}
     unkeyed_tools = []
+    open_unkeyed_stack = []
+    window_unattributed_failures = 0
+    unattributed_ts_points = []
     window_stages = 0
 
     for ev in events:
@@ -103,14 +106,39 @@ def summarize_events(events, *, window=900, now=None):
         tool_id = parsed["tool_id"]
         if not tool_id:
             if not parsed["label"]:
+                st = parsed["status"]
+                if st == "in_progress":
+                    if open_unkeyed_stack:
+                        top = open_unkeyed_stack[-1]
+                        top["in_window"] = top["in_window"] or in_window
+                        if top["status"] == "pending":
+                            top["status"] = "in_progress"
+                elif st == "completed":
+                    if open_unkeyed_stack:
+                        top = open_unkeyed_stack.pop()
+                        top["in_window"] = top["in_window"] or in_window
+                        top["status"] = "completed"
+                elif st == "failed":
+                    if open_unkeyed_stack:
+                        top = open_unkeyed_stack.pop()
+                        top["in_window"] = top["in_window"] or in_window
+                        top["status"] = "failed"
+                    else:
+                        if in_window:
+                            window_unattributed_failures += 1
+                            if _is_numeric_ts(ts):
+                                unattributed_ts_points.append(ts)
                 continue
-            unkeyed_tools.append({
+            rec = {
                 "tool_id": "",
                 "name": parsed["name"],
                 "kind": parsed["kind"],
                 "status": parsed["status"],
                 "in_window": in_window,
-            })
+            }
+            unkeyed_tools.append(rec)
+            if rec["status"] not in ("completed", "failed"):
+                open_unkeyed_stack.append(rec)
             continue
 
         rec = tool_calls.get(tool_id)
@@ -137,6 +165,7 @@ def summarize_events(events, *, window=900, now=None):
 
     window_tool_events = 0
     window_edit_tools = 0
+    window_unsettled_tools = sum(1 for rec in open_unkeyed_stack if rec["in_window"])
     for rec in all_tools:
         label = _record_label(rec)
         if label:
@@ -147,12 +176,21 @@ def summarize_events(events, *, window=900, now=None):
             if effective_kind in EDIT_TOOL_KINDS and rec["status"] != "failed":
                 window_edit_tools += 1
 
+    window_unattributed_failure_span_s = (
+        round(max(unattributed_ts_points) - min(unattributed_ts_points), 3)
+        if window_unattributed_failures > 0 and unattributed_ts_points
+        else None
+    )
+
     return {
         "kinds": kinds,
         "tools": tools,
         "window_tool_events": window_tool_events,
         "window_edit_tools": window_edit_tools,
         "window_stages": window_stages,
+        "window_unsettled_tools": window_unsettled_tools,
+        "window_unattributed_failures": window_unattributed_failures,
+        "window_unattributed_failure_span_s": window_unattributed_failure_span_s,
     }
 
 
