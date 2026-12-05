@@ -2,6 +2,7 @@
 import re
 
 QUIET_REVIEW_SECONDS = 600
+QUIET_REVIEW_BACKOFF_CAP = 3600
 # Values the ACP session/update protocol defines today. Event decoding, redaction and
 # history replay all validate against these sets, so a new upstream value is added once.
 SESSION_UPDATE_KINDS = frozenset({'user_message_chunk', 'agent_message_chunk', 'tool_call'})
@@ -328,6 +329,7 @@ class ReviewTracker:
 
     def __init__(self, started_at, *, interval=QUIET_REVIEW_SECONDS):
         self.started_at = started_at
+        self.base_interval = interval
         self.interval = interval
         self.last_notice = started_at
         self.last_visible = started_at
@@ -360,17 +362,20 @@ class ReviewTracker:
             if text != self.last_stage:
                 self.last_stage = text
                 self.last_substantive_at = now
+                self.interval = self.base_interval
                 self.substantive_since_notice = True
                 self.tool_events_since_substantive = 0
         elif kind in {'question', 'permission'}:
             if isinstance(text, str) and text:
                 self.last_summary = text[:500]
             self.last_substantive_at = now
+            self.interval = self.base_interval
             self.substantive_since_notice = True
             self.tool_events_since_substantive = 0
         elif kind == 'answer':
             if isinstance(text, str) and text.strip():
                 self.last_substantive_at = now
+                self.interval = self.base_interval
                 self.substantive_since_notice = True
                 self.tool_events_since_substantive = 0
         elif kind == 'tool':
@@ -416,6 +421,12 @@ class ReviewTracker:
         self.substantive_since_notice = False
         self.tool_events_since_notice = 0
         notice_kind = state['notice_kind']
+        # A silent task nagged every interval for days (296 notices over 49h). Back off
+        # while it stays silent; any visible activity restores the base cadence.
+        if notice_kind == 'quiet':
+            self.interval = min(self.interval * 2, QUIET_REVIEW_BACKOFF_CAP)
+        else:
+            self.interval = self.base_interval
         elapsed = state['elapsed']
         detail = ''
         if notice_kind == 'tool_churn_only':

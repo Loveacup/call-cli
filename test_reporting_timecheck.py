@@ -17,6 +17,7 @@ from agy_dynamic import run_dynamic
 from bridge import Origin, Store
 import events
 from events import (
+    QUIET_REVIEW_BACKOFF_CAP,
     QUIET_REVIEW_SECONDS,
     ReviewTracker,
     classify_event_delivery,
@@ -356,6 +357,20 @@ class ReviewTrackerTests(unittest.TestCase):
         self.assertFalse(chk['metadata']['tool_churn_only'])
         self.assertTrue(chk['metadata']['substantive_progress'])
         self.assertEqual(chk['metadata']['last_stage'], 'editing')
+
+    def test_review_tracker_backs_off_while_the_task_stays_silent(self):
+        tracker = ReviewTracker(0.0, interval=QUIET_REVIEW_SECONDS)
+        waits = []
+        now = 0.0
+        for _ in range(6):
+            waits.append(int(tracker.interval))
+            now += tracker.interval
+            tracker.build_notice(now)
+        # 600, 1200, 2400, then capped: a silent task no longer nags every 10 minutes.
+        self.assertEqual(waits, [600, 1200, 2400, 3600, 3600, 3600])
+        # Visible activity restores the base cadence.
+        tracker.record_event('stage', 'editing', now + 1)
+        self.assertEqual(tracker.interval, QUIET_REVIEW_SECONDS)
 
     def test_acpx_backend_tool_churn_only_review_at_600s_then_substantive_checkpoint(self):
         from concurrent.futures import ThreadPoolExecutor
