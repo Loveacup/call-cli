@@ -1430,7 +1430,8 @@ class NativeOwnerTests(unittest.TestCase):
                 if action != 'list':
                     args['task_id'] = task['id']
                 self.assertNotIn('native_snapshot', json.dumps(coordinator.handle(args)))
-            self.assertEqual(coordinator.handle(dict(action='status', task_id=task['id']))['task']['native_result'],
+            # 旧断言固化了全量投影：按旧字典形状读取完整结果需显式 full。
+            self.assertEqual(coordinator.handle(dict(action='status', task_id=task['id'], detail='full'))['task']['native_result'],
                              {'result':'public result'})
             collab_inst = Collaboration(Path(root)/'collab.db', launch=lambda task: None)
             cli_id = collab_inst.connect('hermes')['client_id']

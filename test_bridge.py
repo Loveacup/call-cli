@@ -1900,7 +1900,8 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
             raw_h = hstore.get(htid)
             expected_h = project_public_task(raw_h, surface='hermes-native')
 
-            st_h = coord.handle({'action': 'status', 'task_id': htid})
+            # 旧断言固化了全量投影：精确响应、嵌套链接和脱敏属于 full。
+            st_h = coord.handle({'action': 'status', 'task_id': htid, 'detail': 'full'})
             self.assertEqual(st_h['task'], expected_h)
             self.assertNotIn('prompt', st_h['task'])
             self.assertNotIn('prompt', st_h['task']['commands']['cmd-1'])
@@ -1918,7 +1919,8 @@ class PublicTaskProjectionContractTests(unittest.TestCase):
             self.assertEqual(st_h['task']['runtime_links'], build_runtime_links(raw_h))
             self.assertEqual(st_h['task']['nested_ref']['runtime_links'], build_runtime_links(raw_h['nested_ref']))
             self.assertNotIn('prompt', st_h['task']['nested_ref'])
-            self.assertEqual(coord.handle({'action': 'list'})['tasks'], [expected_h])
+            # 旧断言固化了全量投影：列表与完整 status 的任务投影相等。
+            self.assertEqual(coord.handle({'action': 'list', 'detail': 'full'})['tasks'], [expected_h])
 
             hb = omp_bridge.HostBridge(Path(d) / 'omp.sqlite3', launch=lambda t: None)
             host = {'session_id': 'OMP_PRIVATE_SESS', 'agent_id': 'OMP_PRIVATE_AGENT'}

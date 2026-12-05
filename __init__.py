@@ -14,6 +14,8 @@ from .backends import BACKENDS, prepare_start
 from .skills import SKILLS_SCHEMA
 from .recovery import FINALIZING_OPERATIONS, diagnostic_projection, lost_runner_settlement_projection, recovery_card, resource_recovery_projection
 
+_COMPACT_TASK_ACTIONS = frozenset({'list', 'status', 'close'})
+
 SCHEMA={
     'name':'call_cli',
     'description':'Coordinate OMP, Codex, Pi or AGY via ACPX. Starts a native tracked background task with progress/completion returned to this exact Hermes session/topic. Use task_id for status/events/reply/intervene/cancel/close; never guess the latest session.',
@@ -47,6 +49,8 @@ SCHEMA={
         'expected_turn':{'type':'integer','description':'Observed turn; required for dialogue, settle_lost_runner, release_only, cross-controller continuation, new no-question reply and native close/reconcile recovery'},
         'abandon':{'type':'boolean','description':'release_only only: explicitly accept native/detached activity risk and release ownership without stop proof; never business success'},
         'after':{'type':'integer','default':0},
+        'detail':{'type':'string','enum':['compact','full'],'description':'list/status/close only. Default compact: result preview (400 characters), truncated flag and native_result_len in characters. Use full for the previous task shape and complete stored result.'},
+        'include_closed':{'type':'boolean','description':'list only. Default false; set true to include closed tasks. Use with detail=full for the historical list.'},
         'clear_timeout':{'type':'boolean','description':'reply/intervene only: clear an inherited execution limit on the next settled continuation; queued clearing is refused'},
         'group':{'type':'string','description':'Optional lightweight group label; filters list within this exact authorized origin only'}
     },'required':['action'],'additionalProperties':False}
@@ -62,11 +66,16 @@ class Coordinator:
         self.hermes_root=hermes_root
     def handle(self, args):
         result = self._handle(args)
+        detail = args.get('detail', 'compact' if args['action'] in _COMPACT_TASK_ACTIONS else 'full')
+        db_path = self.home/'call-cli/tasks.sqlite3'
         if 'task' in result:
-            result['recovery'] = recovery_card(result['task'], self.home/'call-cli/tasks.sqlite3', host='hermes-native')
+            task = result['task']
+            result['recovery'] = recovery_card(task, db_path, host='hermes-native')
+            result['task'] = self.public(task, detail=detail)
         elif 'tasks' in result:
-            result['recovery'] = [recovery_card(task, self.home/'call-cli/tasks.sqlite3', host='hermes-native')
-                                  for task in result['tasks']]
+            tasks = result['tasks']
+            result['recovery'] = [recovery_card(task, db_path, host='hermes-native') for task in tasks]
+            result['tasks'] = self.public(tasks, detail=detail)
         return result
 
 
@@ -77,6 +86,11 @@ class Coordinator:
             raise ValueError('call_cli does not accept timeout; omit it. Explicit execution budgets remain available through CLI/Python start.')
         if set(args) - set(SCHEMA['parameters']['properties']):
             raise ValueError('Unknown call_cli field')
+        if 'detail' in args and (args.get('action') not in _COMPACT_TASK_ACTIONS
+                                 or args['detail'] not in ('compact', 'full')):
+            raise ValueError('detail requires list, status or close and compact or full')
+        if 'include_closed' in args and (args.get('action') != 'list' or type(args['include_closed']) is not bool):
+            raise ValueError('include_closed requires list and a boolean')
         if 'clear_timeout' in args and args.get('action') not in {'reply', 'intervene'}:
             raise ValueError('clear_timeout requires reply or intervene')
         if 'abandon' in args and (args.get('action') != 'release_only' or type(args['abandon']) is not bool):
@@ -106,7 +120,11 @@ class Coordinator:
                 'resource_recovery': resource_recovery_projection(task, receipt),
                 'diagnostic': diagnostic_projection(task),
             }
-        if action=='list':return {'tasks':[self.public(t) for t in store.list(origin, group=args.get('group'))]}
+        if action=='list':
+            tasks = store.list(origin, group=args.get('group'))
+            if not args.get('include_closed', False):
+                tasks = [task for task in tasks if task['state'] != 'closed']
+            return {'tasks':tasks}
         if action in {'status','events','reply','dialogue','permission','intervene','cancel','close','reconcile','settle_lost_runner','release_only'}:
             if action == 'settle_lost_runner' and set(args) - {'action', 'task_id', 'expected_turn'}:
                 raise ValueError('settle_lost_runner accepts only task_id and expected_turn')
@@ -136,7 +154,7 @@ class Coordinator:
         if action=='permission':
             task=store.permission(task['id'],origin,expected_turn=args.get('expected_turn'), command_id=args.get('command_id'),
                 permission_id=args.get('permission_id'),script_sha256=args.get('script_sha256'),decision=args.get('decision'))
-            return {'task':self.public(task),'note':'Exact single-use permission recorded; send/return evidence remains separate'}
+            return {'task':task,'note':'Exact single-use permission recorded; send/return evidence remains separate'}
         if action=='dialogue':
             withdraw=args.get('withdraw',False)
             target_command_id=args.get('target_command_id')
@@ -151,7 +169,7 @@ class Coordinator:
                 note=f'Accepted dialogue {target_command_id} superseded by {args.get("command_id")} in bound owner queue; not sent or adopted until evidence returns'
             else:
                 note='Dialogue accepted by bound owner queue; not sent or adopted until evidence returns'
-            return {'task':self.public(task),'note':note}
+            return {'task':task,'note':note}
         if action=='intervene':
             prompt=args.get('prompt','')
             command_id=args.get('command_id','')
@@ -162,9 +180,9 @@ class Coordinator:
             if launch:return self.launch(store,task)
             status=task.get('intervention',{}).get('status','')
             note='Intervention pending cancellation settlement; inspect status for settlement, then retry intervene with the same command_id to resume' if status=='pending' else f'Intervention status: {status or "none"}'
-            return {'task':self.public(task),'note':note}
+            return {'task':task,'note':note}
         if action=='status':
-            res={'task':self.public(task)}
+            res={'task':task}
             if (task.get('intervention',{}).get('status')=='pending'
                     and task['state'] in SETTLED_STATES
                     and store._same_principal(Origin(**task.get('controller',task['origin'])).key(),origin)):
@@ -180,13 +198,13 @@ class Coordinator:
                              clear_timeout=args.get('clear_timeout',False), expected_turn=args.get('expected_turn'),
                              command_id=args.get('command_id'))
             if task['state']=='waiting_reply':
-                return {'task':self.public(task),'note':'Answer recorded; other pending questions remain'}
+                return {'task':task,'note':'Answer recorded; other pending questions remain'}
             if task.get('launch_turn') == task['turn']:
-                return {'task':self.public(task),'note':'Reply already admitted; no duplicate launch'}
+                return {'task':task,'note':'Reply already admitted; no duplicate launch'}
             return self.launch(store,task)
         if action=='cancel':
             task=store.request_cancel(task['id'],origin)
-            return {'task':self.public(task),'note':'Cancellation requested; use status to confirm settlement'}
+            return {'task':task,'note':'Cancellation requested; use status to confirm settlement'}
         if action == 'settle_lost_runner':
             from .release import settle_lost_runner
             tid = args['task_id']
@@ -208,12 +226,12 @@ class Coordinator:
             current = store.release_target(task['id'],origin) if action=='release_only' else store.get(task['id'],origin)
             if action=='release_only' and receipt.get('operation') == 'unlaunched-queue-retirement':
                 return {'resource_recovery':resource_recovery_projection(current,receipt)}
-            return {'task':self.public(current),'receipt':receipt}
+            return {'task':current,'receipt':receipt}
         raise ValueError('Unknown action')
 
     @staticmethod
-    def public(task):
-        return project_public_task(task, surface='hermes-native')
+    def public(task, *, detail='full'):
+        return project_public_task(task, surface='hermes-native', detail=detail)
 
     def launch(self,store,task):
         # The native terminal captures immutable parent_session_id and chat/topic here.
@@ -239,7 +257,7 @@ class Coordinator:
             process_id=result.get('session_id','')
             if not process_id:raise RuntimeError('Native terminal did not return a tracked process')
             task=store.finish_launch(task['id'],turn,launch_id,process_id)
-            return {'task':self.public(task),'native_process':result,
+            return {'task':task,'native_process':result,
                     'note':'Completion wakes this original session; changed progress is batched by native heartbeat (60s).'}
         except Exception:
             store.finish_launch(task['id'],turn,launch_id)

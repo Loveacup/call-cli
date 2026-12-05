@@ -153,17 +153,31 @@ _PUBLIC_SURFACE_PROFILES = {
     },
 }
 
+_HERMES_COMPACT_FIELDS = frozenset({
+    'id', 'session', 'state', 'resource_state', 'turn', 'control_epoch',
+    'group', 'origin', 'controller', 'origin_context', 'device', 'cwd', 'write',
+    'agent', 'backend', 'model', 'effort', 'agy_mode', 'agy_swarm',
+    'process_id', 'runner_pid', 'question_id', 'questions', 'answers', 'commands',
+    'interaction_seq', 'intervention', 'settlement_note', 'native_phase', 'native_observation',
+    'native_permission', 'native_cleanup', 'native_cancel', 'native_result',
+    'coordination_ledger', 'isolation', 'resource',
+})
+_NATIVE_RESULT_PREVIEW_CHARS = 400
 
-def project_public_task(value, *, surface='standalone'):
-    """Project task payloads into a read-only surface-specific public view."""
+
+def project_public_task(value, *, surface='standalone', detail='full'):
+    """Project task payloads; only the Hermes task tool opts into compact."""
     if not isinstance(surface, str) or surface not in _PUBLIC_SURFACE_PROFILES:
         raise ValueError(f'Unknown public task surface: {surface}')
+    compact = surface == 'hermes-native' and detail == 'compact'
+    if not compact and detail != 'full':
+        raise ValueError(f'Unsupported detail for {surface}: {detail}')
     profile = _PUBLIC_SURFACE_PROFILES[surface]
     omit_keys = profile['omit_keys']
     scrub_close_receipt = profile['scrub_close_receipt']
     scrub_runner_loss_actor = profile['scrub_runner_loss_actor']
     host_binding = profile['host_binding']
-    recursive_runtime_links = profile['recursive_runtime_links']
+    recursive_runtime_links = profile['recursive_runtime_links'] and not compact
     close_receipt_projector = None
     if scrub_close_receipt:
         try:
@@ -171,19 +185,33 @@ def project_public_task(value, *, surface='standalone'):
         except ImportError:
             from recovery import public_close_receipt as close_receipt_projector
 
-    def project(node):
+    def project(node, compact_task=False):
         if isinstance(node, list):
-            return [project(item) for item in node]
+            return [project(item, compact_task) for item in node]
         if not isinstance(node, dict):
             return node
         projected = {}
         for key, item in node.items():
-            if key in omit_keys:
+            if key in omit_keys or (compact_task and key not in _HERMES_COMPACT_FIELDS):
                 continue
             if scrub_close_receipt and key == 'close_receipt':
                 projected[key] = close_receipt_projector(item)
             elif scrub_runner_loss_actor and key == 'runner_loss' and isinstance(item, dict):
                 projected[key] = {k: v for k, v in item.items() if k != 'actor'}
+            elif compact_task and key == 'origin_context':
+                projected[key] = {k: v for k, v in item.items() if k in {'surface', 'display_name'}}
+            elif compact_task and key == 'commands':
+                projected[key] = {cid: {'status': command.get('status')} for cid, command in item.items()}
+            elif (compact_task and key == 'native_result' and isinstance(item, dict)
+                  and isinstance(item.get('result'), str)):
+                text = item['result']
+                length = len(text)
+                truncated = length > _NATIVE_RESULT_PREVIEW_CHARS
+                preview = project(item)
+                preview.update(result=text[:_NATIVE_RESULT_PREVIEW_CHARS] if truncated else text,
+                               truncated=truncated)
+                projected[key] = preview
+                projected['native_result_len'] = length
             else:
                 projected[key] = project(item)
         if host_binding is not None and 'id' in node:
@@ -194,7 +222,7 @@ def project_public_task(value, *, surface='standalone'):
             projected['controller'] = {'host_binding': host_binding}
         return projected
 
-    return project(value)
+    return project(value, compact)
 
 
 
