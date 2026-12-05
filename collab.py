@@ -12,24 +12,98 @@ import re
 import socket
 import uuid
 import sqlite3
+import subprocess
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from origin import Origin
-from bridge import (Store, build_origin_context, build_runtime_links, project_public_task,
-                    READ_ONLY_ACTIONS, ACTIVE_STATES, SETTLED_STATES, normalize_group)
-from runner import control as runner_control
-from updates import device_lock
-from backend_contract import ModelSelectionError
-from backends import BACKENDS, prepare_start
-from recovery import _runner_inactive
+if __package__:
+    from .origin import Origin
+    from .bridge import (Store, build_origin_context, build_runtime_links, project_public_task,
+                         READ_ONLY_ACTIONS, ACTIVE_STATES, SETTLED_STATES, normalize_group)
+    from .runner import control as runner_control
+    from .updates import device_lock
+    from .backend_contract import ModelSelectionError
+    from .backends import BACKENDS, prepare_start
+    from .recovery import _runner_inactive
+    from .git_worktree import WorktreeError, prepare_sibling_worktree
+    from .transport import device_identity
+else:
+    from origin import Origin
+    from bridge import (Store, build_origin_context, build_runtime_links, project_public_task,
+                        READ_ONLY_ACTIONS, ACTIVE_STATES, SETTLED_STATES, normalize_group)
+    from runner import control as runner_control
+    from updates import device_lock
+    from backend_contract import ModelSelectionError
+    from backends import BACKENDS, prepare_start
+    from recovery import _runner_inactive
+    from git_worktree import WorktreeError, prepare_sibling_worktree
+    from transport import device_identity
 
 DEFAULT_DB = Path.home()/'.hermes/plugin-data/call-cli/tasks.sqlite3'
 
 
 _polling: ContextVar[bool] = ContextVar('collab_polling', default=False)
 _wait_deadline: ContextVar[float | None] = ContextVar('collab_wait_deadline', default=None)
+
+
+def prepare_isolation(cwd, task_id):
+    """Prepare the sibling checkout and return its task cwd and isolation metadata."""
+    path = Path(cwd)
+    if not path.is_absolute():
+        raise ValueError('isolate requires an absolute local cwd')
+    try:
+        path = path.resolve()
+        root = Path(subprocess.run(
+            ['git', '-C', str(path), 'rev-parse', '--show-toplevel'],
+            check=True, capture_output=True, text=True,
+        ).stdout.rstrip('\n')).resolve()
+        relative = path.relative_to(root)
+        suffix = task_id[:8]
+        prepared = prepare_sibling_worktree(
+            root, root.with_name(f'{root.name}-wt-{suffix}'),
+            branch=f'call/{suffix}', start_point='HEAD',
+            target_subdir='' if path == root else relative.as_posix(),
+        )
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f'git rev-parse --show-toplevel failed: {exc.stderr.strip()}') from exc
+    except (OSError, WorktreeError) as exc:
+        raise ValueError(f'Cannot prepare isolated worktree: {exc}') from exc
+    return prepared['cwd'], {
+        'repo_root': prepared['repo_root'],
+        'worktree': prepared['worktree_root'],
+        'branch': prepared['branch'],
+        'subdir': prepared['relative_subdir'],
+    }
+
+
+def create_start_task(store, origin, device, agent, cwd, prompt, write, resource, *, isolate=False, **fields):
+    """Create a task and return metadata to persist with its other start fields."""
+    if not isinstance(isolate, bool):
+        raise ValueError('isolate must be a boolean')
+    if not isolate:
+        return store.create(origin, device, agent, cwd, prompt, write, resource,
+                            device_key=device_identity(device), **fields), {}
+    if write is not True or device != 'local':
+        raise ValueError('isolate requires write=True and device=local')
+    task_id = uuid.uuid4().hex[:16]
+    cwd, isolation = prepare_isolation(cwd, task_id)
+    try:
+        task = store.create(origin, device, agent, cwd, prompt, write, resource,
+                            device_key=device_identity(device), task_id=task_id, **fields)
+    except Exception as exc:
+        try:
+            subprocess.run(
+                ['git', '-C', isolation['repo_root'], 'worktree', 'remove', isolation['worktree']],
+                check=True, capture_output=True, text=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as rollback:
+            detail = rollback.stderr.strip() if isinstance(rollback, subprocess.CalledProcessError) else str(rollback)
+            raise ValueError(
+                f'{exc}; could not remove isolated worktree {isolation["worktree"]}: {detail}'
+            ) from exc
+        raise
+    return task, {'isolation': isolation}
 
 
 def _cli_principal():
@@ -190,8 +264,7 @@ class Collaboration:
     def start(self, client, *, prompt, cwd, device='local', agent='codex',
               remote_shell='posix', write=False, resource='', timeout=None, model=None, effort=None,
               agy_approval=None, agy_swarm=None, agy_worker_model=None, agy_mode=None, skills=None,
-              group=None, backend=None, _origin_context=None):
-        from transport import device_identity
+              group=None, backend=None, isolate=False, _origin_context=None):
         origin = self.origin(client)
         if remote_shell not in {'posix', 'powershell'}:
             raise ValueError('Invalid agent or remote shell')
@@ -212,11 +285,13 @@ class Collaboration:
         surface = 'omp-extension' if origin.profile == 'omp-extension' else 'standalone'
         context = (_origin_context if isinstance(_origin_context, dict) else
                    build_origin_context(surface=surface, platform=origin.platform, source=origin.platform))
-        task = self.store.create(origin, device, agent, cwd, prompt, write, resource,
-                                 device_key=device_identity(device), skills=skills,
-                                 initiating_surface=surface, group=group, origin_context=context)
+        task, isolation = create_start_task(
+            self.store, origin, device, agent, cwd, prompt, write, resource,
+            isolate=isolate, skills=skills, initiating_surface=surface, group=group, origin_context=context,
+        )
         task = self.store.update(task['id'], shell=remote_shell, timeout=timeout,
-                                 needs_session=True, acpx_created=False, session_creation_attempted=False, **fields)
+                                 needs_session=True, acpx_created=False, session_creation_attempted=False,
+                                 **fields, **isolation)
         self._dispatch(task)
         return self.status(client, task['id'])
 
