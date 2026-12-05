@@ -96,7 +96,13 @@ Hermes native task 在旋转式 compaction 后仅可沿同一已验证 profile �
 
 **隔离树收口：`converge` 必须带 `verify_cmd`，否则永远不会清理。** `close` 不收获、不合并、不强删，只清「干净且仍在 `base_commit`」或「已并入 `target_branch`」的树，其余给 `retained_with_reason`；`converge` 不带 `verify_cmd` 时一律返回 `integrated_unverified` 并保留树。修复前的旧任务 `isolation` 里没有 `base_commit`，`close` 会拒绝猜，只能先在主仓确认 `is-ancestor` 再手工清。`list`/`status`/`close` 默认 `detail=compact`；要完整结果正文或排障字段时显式传 `detail='full'`。
 
-**两条墙钟断言在全量并发下会偶发抖动**：`test_interruption_continuity` 的 `assertFalse(thread.is_alive())` 和 AGY 的并发 fixture 都可能在整套连跑时超时，单独复跑通过。看到它们红，先单跑复验，不据此判回归；也不要靠调宽超时掩盖。
+**两条墙钟断言在全量并发下会偶发抖动**：`test_interruption_continuity` 的 `assertFalse(thread.is_alive())` 和 AGY 的并发 fixture 都可能在整套连跑时超时，单独复跑通过。看到它们红，先单跑复验，不据此判回归；也不要靠调宽超时掩盖。改成"断言调用契约"时要能突变验红，别落成 `0 < limit` 式同义反复：静态假时钟会让 `poller.select()` 真睡而钟不动，测试变挂死而非失败。
+
+**跑测试一律用固定解释器**（`~/.hermes/tools/python-3.14.9+*/bin/python3`，SQLite 3.53）。用系统 `/usr/bin/python3`（3.9 + SQLite 3.51）会让 `test_pulse` 的 WAL 用例报 `disk I/O error`，在 main 上同样复现，是解释器差异不是回归。
+
+**`dialogue` 的 `accepted` 只是入队**：目标轮次已提交 prompt 时，命令停在 `accepted / delivered=false / effect=unsent`，靠 ledger 读回才知道有没有真送到。轮次结束时仍 `unsent` 就作废重开新一轮，不当作已生效；这也解释了历史 `not_sent` 全部发生在轮次被 cancel／intervene 换掉的时刻。
+
+**并发派工别都开 60s 心跳**：每个后台进程心跳会带约 12KB 上下文回灌，三路并发就把协调者的上下文吃光。长任务只留完成通知。
 
 **部署后要重启 dashboard。** `dashboard/plugin_api.py` 把插件模块缓存在 `sys.modules`，gateway 的 `reload-plugins` 不会重载它，面板上看到的仍是旧代码。`omp-extension.mjs` 不在 `.py` 批量比对范围内，容易漏；每次部署后按文件逐一 `cmp`。
 

@@ -17,12 +17,12 @@ import time
 
 try:
     from .agy_policy import outcome_note, prompt_guidance
-    from .events import EventDecoder
+    from .events import TOOL_KINDS, EventDecoder, safe_tool_kind, safe_tool_name
     from .skills import guidance, stage
     from .transport import protocol_prompt
 except ImportError:
     from agy_policy import outcome_note, prompt_guidance
-    from events import EventDecoder
+    from events import TOOL_KINDS, EventDecoder, safe_tool_kind, safe_tool_name
     from skills import guidance, stage
     from transport import protocol_prompt
 
@@ -46,6 +46,38 @@ def _valid_oar_dist(raw: str) -> Path | None:
     return base
 
 
+# Verified AGY/ACP identifier -> ACP tool kind fallback when OAR's flattened event
+# omits native ACP `kind`. Natural-language titles fail `safe_tool_name` and fall
+# through to '' (unknown) rather than guessing 'edit' or forcing 'other'.
+_OAR_TOOL_KIND_BY_NAME = {
+    'write_file': 'edit',
+    'edit_file': 'edit',
+    'delete_file': 'delete',
+    'move_file': 'move',
+    'read_file': 'read',
+    'run_command': 'execute',
+    'search_web': 'search',
+}
+
+
+def _infer_oar_tool_kind(ev: dict, title: str = '') -> str:
+    explicit = safe_tool_kind(ev.get('toolKind') or ev.get('tool_kind'))
+    if explicit:
+        return explicit
+    if ev.get('server'):
+        return ''
+    for candidate in (ev.get('tool'), ev.get('toolName'), title):
+        name = safe_tool_name(candidate or '')
+        if not name:
+            continue
+        if name in TOOL_KINDS:
+            return name
+        mapped = _OAR_TOOL_KIND_BY_NAME.get(name)
+        if mapped:
+            return mapped
+    return ''
+
+
 def _feed_decoder(decoder: EventDecoder, ev: dict, tool_names: dict[str, str]) -> list[tuple[str, str]]:
     kind = ev.get('kind')
     if kind == 'text_delta':
@@ -64,19 +96,23 @@ def _feed_decoder(decoder: EventDecoder, ev: dict, tool_names: dict[str, str]) -
             'toolCallId': cid,
             'status': 'in_progress',
             'title': title,
-            'kind': 'other',
+            'kind': _infer_oar_tool_kind(ev, title),
         }
         return decoder.feed({'params': {'update': update}})
     if kind == 'tool_call_ended':
         cid = str(ev.get('callId', ''))
         result = ev.get('result')
         status = 'failed' if result == 'failed' else 'completed'
+        title = tool_names.get(cid, '')
+        # Omit cached title from fallback inference so MCP server tools (whose `server`
+        # field is only on `tool_call_started`) keep kind='', while EventDecoder preserves
+        # any kind settled on `tool_call_started` or supplied via native `toolKind`.
         update = {
             'sessionUpdate': 'tool_call_update',
             'toolCallId': cid,
             'status': status,
-            'title': tool_names.get(cid, ''),
-            'kind': 'other',
+            'title': title,
+            'kind': _infer_oar_tool_kind(ev),
         }
         return decoder.feed({'params': {'update': update}})
     return []
