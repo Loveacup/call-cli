@@ -452,7 +452,9 @@ class PluginTests(unittest.TestCase):
             env['HERMES_SESSION_ID'] = 's2'
             listed = c.handle({'action': 'list', 'group': 'ops'})['tasks']
             self.assertEqual([t['id'] for t in listed], [t1['id']])
-            self.assertEqual(listed[0]['runtime_links']['task_id'], t1['id'])
+            # 旧断言固化了全量投影：runtime_links 在显式 full 列表中保留。
+            listed_full = c.handle({'action': 'list', 'group': 'ops', 'detail': 'full'})['tasks']
+            self.assertEqual(listed_full[0]['runtime_links']['task_id'], t1['id'])
             self.assertNotIn(t_foreign['id'], [t['id'] for t in listed])
 
             rec_resp = c.handle({'action': 'recovery_status', 'task_id': t1['id']})
