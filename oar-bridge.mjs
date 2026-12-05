@@ -291,7 +291,14 @@ function attachSessionObservers(activeSession) {
         ev.kind === "task_updated" ||
         ev.kind === "task_ended"
       ) {
-        emit({ type: "event", event: ev, outsideTurn, seq: ev.seq });
+        let outEvent = ev;
+        if (ev.kind === "tool_call_started" || ev.kind === "tool_call_ended") {
+          const nativeUpdate = record.body?.native?.update ?? record.body?.native;
+          if (typeof nativeUpdate?.kind === "string" && outEvent.toolKind === undefined) {
+            outEvent = { ...ev, toolKind: nativeUpdate.kind };
+          }
+        }
+        emit({ type: "event", event: outEvent, outsideTurn, seq: ev.seq });
       }
     }
   }, { sessionId: activeSession.id, afterSeq: -1 });

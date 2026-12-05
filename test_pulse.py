@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import bridge
 import events
+import oar_backend
 import pulse
 from origin import Origin
 
@@ -471,6 +472,218 @@ class StoreTsAndWalTests(unittest.TestCase):
                 evs = wal_store.events(t_wal["id"], self.origin)
                 self.assertEqual(len(evs), 1)
                 self.assertEqual(evs[0]["text"], "read pending")
+
+
+class ParserFixRegressionTests(unittest.TestCase):
+    def _decode_oar_tool_events(self, raw_events):
+        decoder = events.EventDecoder()
+        tool_names = {}
+        raw_texts = []
+        for raw_ev in raw_events:
+            for kind, text in oar_backend._feed_decoder(decoder, raw_ev, tool_names):
+                if kind == "tool":
+                    raw_texts.append(text)
+        parsed = [events.parse_tool_event(text) for text in raw_texts]
+        pulse_events = [{"kind": "tool", "text": text} for text in raw_texts]
+        return raw_texts, parsed, pulse_events
+
+    def test_case1_oar_write_edit_and_unknown(self):
+        with self.subTest(case="write_file_ok"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_w1", "tool": "write_file"},
+                {"kind": "tool_call_ended", "callId": "call_oar_w1", "result": "ok"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertEqual(p["kind"], "edit")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 1)
+
+        with self.subTest(case="edit_file_ok"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_e1", "tool": "edit_file"},
+                {"kind": "tool_call_ended", "callId": "call_oar_e1", "result": "ok"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertEqual(p["kind"], "edit")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 1)
+
+        with self.subTest(case="write_file_failed"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_wf1", "tool": "write_file"},
+                {"kind": "tool_call_ended", "callId": "call_oar_wf1", "result": "failed"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertEqual(p["kind"], "edit")
+            self.assertEqual(parsed[-1]["status"], "failed")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 0)
+
+        with self.subTest(case="natural_language_title_without_toolKind"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_nl1", "tool": "Write /tmp/foo.txt"},
+                {"kind": "tool_call_ended", "callId": "call_oar_nl1", "result": "ok"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertNotEqual(p["kind"], "other")
+                self.assertEqual(p["kind"], "")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 0)
+
+        with self.subTest(case="natural_language_title_with_toolKind_preserved"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_nl2", "tool": "Write /tmp/foo.txt", "toolKind": "edit"},
+                {"kind": "tool_call_ended", "callId": "call_oar_nl2", "result": "ok"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertEqual(p["kind"], "edit")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 1)
+
+        with self.subTest(case="mcp_server_tool_without_toolKind"):
+            _, parsed, evs = self._decode_oar_tool_events([
+                {"kind": "tool_call_started", "callId": "call_oar_mcp1", "tool": "write_file", "server": "mcp_srv"},
+                {"kind": "tool_call_ended", "callId": "call_oar_mcp1", "result": "ok"},
+            ])
+            self.assertEqual(len(parsed), 2)
+            for p in parsed:
+                self.assertEqual(p["kind"], "")
+            self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 0)
+
+    def test_case2_omp_failed_edit(self):
+        cases = [
+            (
+                "edit_edit_pending_failed",
+                [
+                    {"kind": "tool", "text": "edit edit pending"},
+                    {"kind": "tool", "text": "failed"},
+                ],
+            ),
+            (
+                "edit_pending_in_progress_failed",
+                [
+                    {"kind": "tool", "text": "edit pending"},
+                    {"kind": "tool", "text": "in_progress"},
+                    {"kind": "tool", "text": "failed"},
+                ],
+            ),
+        ]
+        for label, evs in cases:
+            with self.subTest(case=label):
+                self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], 0)
+
+    def test_case3_normal_completed_edits(self):
+        cases = [
+            (
+                "edit_edit_pending_completed",
+                [
+                    {"kind": "tool", "text": "edit edit pending"},
+                    {"kind": "tool", "text": "completed"},
+                ],
+                1,
+            ),
+            (
+                "edit_pending_in_progress_completed",
+                [
+                    {"kind": "tool", "text": "edit pending"},
+                    {"kind": "tool", "text": "in_progress"},
+                    {"kind": "tool", "text": "completed"},
+                ],
+                1,
+            ),
+            (
+                "one_completed_and_one_failed_edit",
+                [
+                    {"kind": "tool", "text": "edit edit pending"},
+                    {"kind": "tool", "text": "completed"},
+                    {"kind": "tool", "text": "edit edit pending"},
+                    {"kind": "tool", "text": "failed"},
+                ],
+                1,
+            ),
+        ]
+        for label, evs, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(pulse.summarize_events(evs)["window_edit_tools"], expected)
+
+    def test_case4_non_edit_tools_unaffected(self):
+        _, parsed, oar_evs = self._decode_oar_tool_events([
+            {"kind": "tool_call_started", "callId": "call_oar_r1", "tool": "read_file"},
+            {"kind": "tool_call_ended", "callId": "call_oar_r1", "result": "ok"},
+            {"kind": "tool_call_started", "callId": "call_oar_s1", "tool": "swarm"},
+            {"kind": "tool_call_ended", "callId": "call_oar_s1", "result": "ok"},
+            {"kind": "tool_call_started", "callId": "call_oar_rb1", "tool": "read_board"},
+            {"kind": "tool_call_ended", "callId": "call_oar_rb1", "result": "ok"},
+        ])
+        self.assertEqual(
+            [p["label"] for p in parsed],
+            ["read_file", "read_file", "swarm", "swarm", "read_board", "read_board"],
+        )
+        for p in parsed:
+            self.assertNotIn(p["kind"], events.EDIT_TOOL_KINDS)
+
+        omp_read = events.parse_tool_event("read pending")
+        self.assertEqual(omp_read["label"], "read")
+        self.assertEqual(omp_read["kind"], "read")
+
+        evs = oar_evs + [
+            {"kind": "tool", "text": "read pending"},
+            {"kind": "tool", "text": "completed"},
+        ]
+        summary = pulse.summarize_events(evs)
+        self.assertEqual(summary["window_edit_tools"], 0)
+        self.assertEqual(summary["tools"]["read_file"], 1)
+        self.assertEqual(summary["tools"]["read"], 1)
+        self.assertEqual(summary["tools"]["swarm"], 1)
+        self.assertEqual(summary["tools"]["read_board"], 1)
+
+    def test_case5_concurrent_unkeyed_tools_and_unsettled_tracking(self):
+        base = 1_800_000_000.0
+
+        with self.subTest(case="mixed_open_with_failure"):
+            evs = [
+                {"kind": "tool", "text": "read pending", "ts": base + 1.0},
+                {"kind": "tool", "text": "read pending", "ts": base + 2.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 3.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 4.0},
+                {"kind": "tool", "text": "failed", "ts": base + 5.0},
+                {"kind": "tool", "text": "completed", "ts": base + 6.0},
+                {"kind": "tool", "text": "completed", "ts": base + 7.0},
+                {"kind": "tool", "text": "completed", "ts": base + 8.0},
+            ]
+            summary = pulse.summarize_events(evs, window=900, now=base + 20.0)
+            self.assertEqual(summary["window_edit_tools"], 0)
+            self.assertEqual(summary.get("window_unsettled_tools"), 4)
+            self.assertEqual(summary.get("window_unattributed_failures"), 1)
+            span = summary.get("window_unattributed_failure_span_s")
+            self.assertIsInstance(span, float)
+            self.assertGreater(span, 0.0)
+
+        with self.subTest(case="mixed_open_all_completed"):
+            evs = [
+                {"kind": "tool", "text": "read pending", "ts": base + 1.0},
+                {"kind": "tool", "text": "read pending", "ts": base + 2.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 3.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 4.0},
+                {"kind": "tool", "text": "completed", "ts": base + 5.0},
+                {"kind": "tool", "text": "completed", "ts": base + 6.0},
+                {"kind": "tool", "text": "completed", "ts": base + 7.0},
+                {"kind": "tool", "text": "completed", "ts": base + 8.0},
+            ]
+            summary = pulse.summarize_events(evs, window=900, now=base + 20.0)
+            self.assertEqual(summary["window_edit_tools"], 2)
+            self.assertEqual(summary.get("window_unsettled_tools"), 0)
+
+        with self.subTest(case="homogeneous_edits_one_failed_one_completed"):
+            evs = [
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 1.0},
+                {"kind": "tool", "text": "edit edit pending", "ts": base + 2.0},
+                {"kind": "tool", "text": "failed", "ts": base + 3.0},
+                {"kind": "tool", "text": "completed", "ts": base + 4.0},
+            ]
+            summary = pulse.summarize_events(evs, window=900, now=base + 20.0)
+            self.assertEqual(summary["window_edit_tools"], 1)
+            self.assertEqual(summary.get("window_unsettled_tools"), 0)
 
 
 if __name__ == "__main__":
