@@ -135,6 +135,7 @@ class HostBridgeTests(unittest.TestCase):
         request = dict(db=str(self.bridge.store.path), host=self.a, capability=self.key,
                        args=dict(action='wait', task_id=task['id'], after=17, timeout=0))
         with closing(sqlite3.connect(self.bridge.store.path)) as lock:
+            lock.execute('PRAGMA locking_mode=EXCLUSIVE')
             lock.execute('BEGIN EXCLUSIVE')
             started = time.monotonic()
             result = subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('omp_bridge.py'))],

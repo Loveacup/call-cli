@@ -5,9 +5,29 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
+
+import bridge
+import events
+import pulse
+from origin import Origin
 
 PULSE = Path(__file__).with_name("pulse.py")
+
+
+def _make_pulse_db(db_path, tasks_and_events):
+    con = sqlite3.connect(db_path)
+    con.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, owner TEXT, data TEXT)")
+    con.execute("CREATE TABLE events (task TEXT, token TEXT, data TEXT, PRIMARY KEY(task,token))")
+    for tid, task_data, ev_list in tasks_and_events:
+        con.execute("INSERT INTO tasks VALUES (?,?,?)", (tid, "o", json.dumps(task_data)))
+        for idx, ev in enumerate(ev_list, 1):
+            token = ev.get("token", f"1:{idx}")
+            con.execute("INSERT INTO events VALUES (?,?,?)", (tid, token, json.dumps(ev)))
+    con.commit()
+    con.close()
 
 
 class PulseTest(unittest.TestCase):
@@ -62,6 +82,395 @@ class PulseTest(unittest.TestCase):
         self.assertIn(f"cwd={cwd}", out)
         self.assertIn("files_written_15m=1", out)
         self.assertNotIn("steer or cancel", out)
+
+
+class ToolParsingTests(unittest.TestCase):
+    def test_existing_event_constants_preserved_and_edit_kinds_added(self):
+        self.assertEqual(events.TOOL_STATUSES, frozenset({"pending", "in_progress", "completed", "failed"}))
+        self.assertEqual(events.SUBSTANTIVE_EVENT_KINDS, frozenset({"stage", "question", "skill", "answer"}))
+        self.assertEqual(
+            events.TOOL_KINDS,
+            frozenset({"read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"}),
+        )
+        self.assertEqual(events.EDIT_TOOL_KINDS, frozenset({"edit", "delete", "move"}))
+
+    def test_parse_tool_event_across_all_clis(self):
+        cases = [
+            # OMP (no tool_id; kind/name on pending; bare status follow-ups)
+            ("read pending", {"tool_id": "", "name": "", "kind": "read", "status": "pending", "label": "read"}),
+            ("search pending", {"tool_id": "", "name": "", "kind": "search", "status": "pending", "label": "search"}),
+            ("execute pending", {"tool_id": "", "name": "", "kind": "execute", "status": "pending", "label": "execute"}),
+            ("todo think pending", {"tool_id": "", "name": "todo", "kind": "think", "status": "pending", "label": "todo"}),
+            ("wait other pending", {"tool_id": "", "name": "wait", "kind": "other", "status": "pending", "label": "wait"}),
+            ("edit edit pending", {"tool_id": "", "name": "edit", "kind": "edit", "status": "pending", "label": "edit"}),
+            ("edit pending", {"tool_id": "", "name": "", "kind": "edit", "status": "pending", "label": "edit"}),
+            ("in_progress", {"tool_id": "", "name": "", "kind": "", "status": "in_progress", "label": ""}),
+            ("completed", {"tool_id": "", "name": "", "kind": "", "status": "completed", "label": ""}),
+            ("failed", {"tool_id": "", "name": "", "kind": "", "status": "failed", "label": ""}),
+            ("pending", {"tool_id": "", "name": "", "kind": "", "status": "pending", "label": ""}),
+            # Pi (2 tokens: call_<id>|fc_<id> and call_<id>|ctc_<id>/N)
+            (
+                "call_de5ddc9e73554c8ea52518954d305c65|fc_01b5712f88e80081016ad9426a72fc81918ebb1d832b3b45df pending",
+                {
+                    "tool_id": "call_de5ddc9e73554c8ea52518954d305c65|fc_01b5712f88e80081016ad9426a72fc81918ebb1d832b3b45df",
+                    "name": "",
+                    "kind": "",
+                    "status": "pending",
+                    "label": "call",
+                },
+            ),
+            (
+                "call_0165279c33e9498e888bf7600f6cb5e8|ctc_057f188cab6bba71016ad9208386188191bc8141649cdac553/1 in_progress",
+                {
+                    "tool_id": "call_0165279c33e9498e888bf7600f6cb5e8|ctc_057f188cab6bba71016ad9208386188191bc8141649cdac553/1",
+                    "name": "",
+                    "kind": "",
+                    "status": "in_progress",
+                    "label": "call",
+                },
+            ),
+            (
+                "call_0165279c33e9498e888bf7600f6cb5e8|ctc_057f188cab6bba71016ad9208386188191bc8141649cdac553/2 completed",
+                {
+                    "tool_id": "call_0165279c33e9498e888bf7600f6cb5e8|ctc_057f188cab6bba71016ad9208386188191bc8141649cdac553/2",
+                    "name": "",
+                    "kind": "",
+                    "status": "completed",
+                    "label": "call",
+                },
+            ),
+            # Kiro (tooluse_* 1/2/3/4 tokens and toolu_bdrk_*)
+            ("tooluse_HZ00VkMdY5s4rizKXl6gmJ", {"tool_id": "tooluse_HZ00VkMdY5s4rizKXl6gmJ", "name": "", "kind": "", "status": "", "label": "call"}),
+            ("tooluse_mRVGe5xppy7Xe9fkJX7zue read", {"tool_id": "tooluse_mRVGe5xppy7Xe9fkJX7zue", "name": "", "kind": "read", "status": "", "label": "read"}),
+            ("tooluse_mRVGe5xppy7Xe9fkJX7zue read completed", {"tool_id": "tooluse_mRVGe5xppy7Xe9fkJX7zue", "name": "", "kind": "read", "status": "completed", "label": "read"}),
+            ("tooluse_HZ00VkMdY5s4rizKXl6gmJ other completed", {"tool_id": "tooluse_HZ00VkMdY5s4rizKXl6gmJ", "name": "", "kind": "other", "status": "completed", "label": "other"}),
+            ("tooluse_Zu6GbObcSmrd2HIb1FQXhP write edit failed", {"tool_id": "tooluse_Zu6GbObcSmrd2HIb1FQXhP", "name": "write", "kind": "edit", "status": "failed", "label": "write"}),
+            ("toolu_bdrk_011ZYMo9aqSJV4Q5PoZG51TY execute completed", {"tool_id": "toolu_bdrk_011ZYMo9aqSJV4Q5PoZG51TY", "name": "", "kind": "execute", "status": "completed", "label": "execute"}),
+            # Codex (1-3 tokens)
+            ("call_YJBYBH0WmCG8MyFOht4caf4k execute in_progress", {"tool_id": "call_YJBYBH0WmCG8MyFOht4caf4k", "name": "", "kind": "execute", "status": "in_progress", "label": "execute"}),
+            ("call_YJBYBH0WmCG8MyFOht4caf4k execute", {"tool_id": "call_YJBYBH0WmCG8MyFOht4caf4k", "name": "", "kind": "execute", "status": "", "label": "execute"}),
+            ("call_YJBYBH0WmCG8MyFOht4caf4k execute completed", {"tool_id": "call_YJBYBH0WmCG8MyFOht4caf4k", "name": "", "kind": "execute", "status": "completed", "label": "execute"}),
+            ("call_DGWAgrpceNGOThkFnqoJjxeT completed", {"tool_id": "call_DGWAgrpceNGOThkFnqoJjxeT", "name": "", "kind": "", "status": "completed", "label": "call"}),
+            ("call_DGWAgrpceNGOThkFnqoJjxeT", {"tool_id": "call_DGWAgrpceNGOThkFnqoJjxeT", "name": "", "kind": "", "status": "", "label": "call"}),
+            # AGY (4 tokens)
+            ("call_13933290722940178197 write_file edit in_progress", {"tool_id": "call_13933290722940178197", "name": "write_file", "kind": "edit", "status": "in_progress", "label": "write_file"}),
+            ("call_9755687680932106439 read_file read completed", {"tool_id": "call_9755687680932106439", "name": "read_file", "kind": "read", "status": "completed", "label": "read_file"}),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(events.parse_tool_event(raw), expected)
+
+        self.assertEqual(events.parse_tool_event(""), {"tool_id": "", "name": "", "kind": "", "status": "", "label": ""})
+        self.assertEqual(events.parse_tool_event(None), {"tool_id": "", "name": "", "kind": "", "status": "", "label": ""})
+
+
+class PulseCrossCliAndChurnTests(unittest.TestCase):
+    def _task(self, cwd, *, agent="omp", write=True, state="running"):
+        started = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(time.time() - 120))
+        return {
+            "state": state,
+            "agent": agent,
+            "write": write,
+            "cwd": str(cwd),
+            "runner_identity": {"started_at": started},
+        }
+
+    def test_pulse_cli_cross_cli_tools_coalescing_and_stage_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "t.sqlite3"
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            now = time.time()
+
+            omp_events = [
+                {"kind": "tool", "text": "read pending", "ts": now - 30},
+                {"kind": "tool", "text": "in_progress", "ts": now - 29},
+                {"kind": "tool", "text": "completed", "ts": now - 28},
+                {"kind": "tool", "text": "todo think pending", "ts": now - 25},
+                {"kind": "tool", "text": "in_progress", "ts": now - 24},
+                {"kind": "tool", "text": "completed", "ts": now - 23},
+            ]
+            pi_events = [
+                {"kind": "tool", "text": "call_p1|fc_f1 pending", "ts": now - 20},
+                {"kind": "tool", "text": "call_p1|fc_f1 in_progress", "ts": now - 19},
+                {"kind": "tool", "text": "call_p1|fc_f1 completed", "ts": now - 18},
+                {"kind": "tool", "text": "call_p2|ctc_c2/1 in_progress", "ts": now - 15},
+                {"kind": "tool", "text": "call_p2|ctc_c2/1 completed", "ts": now - 14},
+            ]
+            kiro_events = [
+                {"kind": "tool", "text": "tooluse_k1 read", "ts": now - 20},
+                {"kind": "tool", "text": "tooluse_k1 read completed", "ts": now - 19},
+                {"kind": "tool", "text": "tooluse_k2", "ts": now - 18},
+                {"kind": "tool", "text": "tooluse_k2 other completed", "ts": now - 17},
+                {"kind": "tool", "text": "tooluse_k3 write edit failed", "ts": now - 16},
+                {"kind": "tool", "text": "toolu_bdrk_k4 execute completed", "ts": now - 15},
+            ]
+            codex_events = [
+                {"kind": "tool", "text": "call_c1 execute in_progress", "ts": now - 20},
+                {"kind": "tool", "text": "call_c1 execute", "ts": now - 19},
+                {"kind": "tool", "text": "call_c1 execute completed", "ts": now - 18},
+                {"kind": "tool", "text": "call_c2 in_progress", "ts": now - 17},
+                {"kind": "tool", "text": "call_c2 completed", "ts": now - 16},
+            ]
+            agy_events = [
+                {"kind": "started", "text": "local/agy", "ts": now - 100},
+                {"kind": "stage", "text": "Coordinator review requested: quiet", "quiet_notice": True, "ts": now - 90},
+                {"kind": "stage", "text": "Coordinator review requested: quiet", "quiet_notice": True, "ts": now - 80},
+                {"kind": "stage", "text": "Coordinator review requested: quiet", "quiet_notice": True, "ts": now - 70},
+                {"kind": "stage", "text": "Phase 1 analyzed", "ts": now - 60},
+                {"kind": "stage", "text": "Phase 2 implementing", "ts": now - 50},
+            ]
+            for i in range(5):
+                agy_events.append({"kind": "tool", "text": f"call_a{i} read_file read in_progress", "ts": now - 40 + i})
+                agy_events.append({"kind": "tool", "text": f"call_a{i} read_file read completed", "ts": now - 39 + i})
+            for i in range(4):
+                agy_events.append({"kind": "answer", "text": f"note {i}", "ts": now - 30 + i})
+            for i in range(3):
+                agy_events.append({"kind": "diagnostic", "text": f"diag {i}", "ts": now - 20 + i})
+
+            _make_pulse_db(db, [
+                ("t_omp", self._task(cwd, agent="omp"), omp_events),
+                ("t_pi", self._task(cwd, agent="pi"), pi_events),
+                ("t_kiro", self._task(cwd, agent="kiro"), kiro_events),
+                ("t_codex", self._task(cwd, agent="codex"), codex_events),
+                ("t_agy", self._task(cwd, agent="agy"), agy_events),
+            ])
+
+            out = subprocess.run([sys.executable, str(PULSE), "--db", str(db), "--recent", "10"],
+                                 capture_output=True, text=True, check=True).stdout
+
+        self.assertNotIn("tools[-]", out)
+        self.assertIn("t_omp", out)
+        self.assertRegex(out, r"t_omp running .* events\[tool:2\] tools\[read:1,todo:1\]")
+        self.assertRegex(out, r"t_pi running .* events\[tool:2\] tools\[call:2\]")
+        self.assertRegex(out, r"t_kiro running .* events\[tool:4\] tools\[")
+        self.assertRegex(out, r"t_codex running .* events\[tool:2\] tools\[execute:1,call:1\]")
+        self.assertRegex(out, r"t_agy running .* events\[tool:5,answer:4,diagnostic:3,stage:2\] tools\[read_file:5\]")
+
+    def test_conditional_churn_warning_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cwd_empty = tmp_path / "empty"
+            cwd_empty.mkdir()
+            cwd_written = tmp_path / "written"
+            cwd_written.mkdir()
+            (cwd_written / "out.py").write_text("x = 1\n")
+
+            now = time.time()
+            read_25 = [{"kind": "tool", "text": f"call_r{i} read_file read completed", "ts": now - 60 + i} for i in range(25)]
+
+            # 1. write=False long-running task -> 0 warnings
+            ro_events = list(read_25)
+
+            # 2. write=True churn: >20 reads in window, quiet_notice stage in window,
+            #    stale out-of-window real stage + edit, failed edit in window, 0 files written -> 1 warning
+            churn_events = [
+                {"kind": "stage", "text": "Old stage", "ts": now - 2000},
+                {"kind": "tool", "text": "call_old_edit write_file edit completed", "ts": now - 1900},
+                {"kind": "stage", "text": "Quiet notice", "quiet_notice": True, "ts": now - 100},
+                {"kind": "tool", "text": "tooluse_fail write edit failed", "ts": now - 5},
+                *read_25,
+            ]
+
+            # 3. write=True with recent real stage in window -> 0 warnings
+            stage_events = [
+                *read_25,
+                {"kind": "stage", "text": "Synthesizing findings", "ts": now - 10},
+            ]
+
+            # 4a. write=True with recent OMP edit tool call in window -> 0 warnings
+            omp_read_25 = [{"kind": "tool", "text": "read pending", "ts": now - 60 + i} for i in range(25)]
+            omp_edit_events = [
+                *omp_read_25,
+                {"kind": "tool", "text": "edit edit pending", "ts": now - 5},
+            ]
+
+            # 4b. write=True with recent AGY edit tool call in window -> 0 warnings
+            agy_edit_events = [
+                *read_25,
+                {"kind": "tool", "text": "call_edit1 edit_file edit completed", "ts": now - 5},
+            ]
+
+            # 5. write=True with recent file written on disk -> 0 warnings
+            file_written_events = list(read_25)
+
+            db = tmp_path / "churn.sqlite3"
+            _make_pulse_db(db, [
+                ("ro_task", self._task(cwd_empty, agent="omp", write=False), ro_events),
+                ("churn_task", self._task(cwd_empty, agent="agy", write=True), churn_events),
+                ("stage_task", self._task(cwd_empty, agent="agy", write=True), stage_events),
+                ("omp_edit_task", self._task(cwd_empty, agent="omp", write=True), omp_edit_events),
+                ("agy_edit_task", self._task(cwd_empty, agent="agy", write=True), agy_edit_events),
+                ("written_task", self._task(cwd_written, agent="agy", write=True), file_written_events),
+            ])
+
+            out = subprocess.run([sys.executable, str(PULSE), "--db", str(db), "--window", "900"],
+                                 capture_output=True, text=True, check=True).stdout
+
+        lines = out.strip().splitlines()
+        warn_lines = [line for line in lines if "steer or cancel" in line]
+        self.assertEqual(len(warn_lines), 1, f"Expected exactly 1 warning, got:\n{out}")
+        churn_idx = next(i for i, line in enumerate(lines) if line.startswith("churn_task "))
+        self.assertIn("steer or cancel", lines[churn_idx + 1])
+
+    def test_summarize_events_legacy_ts_and_should_warn_churn_unit(self):
+        now = 1_800_000_000.0
+        legacy_reads = [{"kind": "tool", "text": f"call_l{i} read_file read completed"} for i in range(21)]
+        summary = pulse.summarize_events(legacy_reads, window=900, now=now)
+        self.assertEqual(summary["window_tool_events"], 21)
+        self.assertEqual(summary["window_edit_tools"], 0)
+        self.assertEqual(summary["window_stages"], 0)
+        self.assertTrue(pulse.should_warn_churn({"state": "running", "write": True}, summary, 0))
+        self.assertFalse(pulse.should_warn_churn({"state": "running", "write": False}, summary, 0))
+        self.assertFalse(pulse.should_warn_churn({"state": "running", "write": True}, summary, 1))
+        self.assertFalse(pulse.should_warn_churn({"state": "running", "write": True}, summary, -1))
+
+        # Coalesced edit where follow-up drops kind
+        coalesced_edit = pulse.summarize_events([
+            *[{"kind": "tool", "text": f"call_r{i} read_file read completed", "ts": now - 10} for i in range(21)],
+            {"kind": "tool", "text": "call_e1 write_file edit in_progress", "ts": now - 5},
+            {"kind": "tool", "text": "call_e1 completed", "ts": now - 4},
+        ], window=900, now=now)
+        self.assertEqual(coalesced_edit["window_edit_tools"], 1)
+        self.assertFalse(pulse.should_warn_churn({"state": "running", "write": True}, coalesced_edit, 0))
+
+
+class StoreTsAndWalTests(unittest.TestCase):
+    def setUp(self):
+        self.origin = Origin("default", "s1", "k1", "cli", "", "")
+
+    def test_event_and_finish_turn_persist_wall_clock_ts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "ts.sqlite3"
+            store = bridge.Store(db_path)
+            task = store.create(self.origin, "local", "omp", tmp, "inspect", False)
+            store.claim_launch(task["id"], 1, 1)
+            store.update(task["id"], state="running")
+
+            before_ev = time.time()
+            store.event(task["id"], "1:1", "tool", "read pending", turn=1)
+            after_ev = time.time()
+
+            before_fin = time.time()
+            store.finish_turn(task["id"], 1, "completed", 0, "end_turn", text="done")
+            after_fin = time.time()
+
+            with store.ro_connect() as db:
+                rows = [json.loads(r[0]) for r in db.execute(
+                    "SELECT data FROM events WHERE task=? ORDER BY rowid", (task["id"],)
+                ).fetchall()]
+
+        self.assertEqual(len(rows), 2)
+        ev_ts = rows[0].get("ts")
+        fin_ts = rows[1].get("ts")
+        self.assertIs(type(ev_ts), float)
+        self.assertIs(type(fin_ts), float)
+        self.assertGreater(ev_ts, 1_700_000_000)
+        self.assertGreater(fin_ts, 1_700_000_000)
+        self.assertTrue(before_ev <= ev_ts <= after_ev, f"ev_ts={ev_ts} outside [{before_ev}, {after_ev}]")
+        self.assertTrue(before_fin <= fin_ts <= after_fin, f"fin_ts={fin_ts} outside [{before_fin}, {after_fin}]")
+
+    def test_new_store_sets_wal_once_and_preserves_existing_delete_db(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            wal_path = tmp_path / "wal.sqlite3"
+            del_path = tmp_path / "existing_delete.sqlite3"
+
+            real_connect = sqlite3.connect
+            traces = []
+
+            def tracing_connect(*args, **kwargs):
+                conn = real_connect(*args, **kwargs)
+                conn.set_trace_callback(traces.append)
+                return conn
+
+            with closing(real_connect(del_path)) as init_db:
+                init_db.execute("PRAGMA journal_mode=DELETE")
+                init_db.execute("CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, owner TEXT, data TEXT)")
+                init_db.execute("CREATE TABLE IF NOT EXISTS events (task TEXT, token TEXT, data TEXT, PRIMARY KEY(task,token))")
+                init_db.commit()
+
+            with patch.object(bridge.sqlite3, "connect", side_effect=tracing_connect):
+                wal_store = bridge.Store(wal_path)
+                init_jm = [s for s in traces if "journal_mode" in s.lower()]
+                self.assertEqual(len(init_jm), 1, f"Expected 1 PRAGMA journal_mode on new Store, got {init_jm}")
+
+                traces.clear()
+                with wal_store.connect() as db:
+                    db.execute("SELECT 1").fetchall()
+                with wal_store.connect() as db:
+                    db.execute("SELECT 1").fetchall()
+                reopened = bridge.Store(wal_path)
+                repeat_jm = [s for s in traces if "journal_mode" in s.lower()]
+                self.assertEqual(repeat_jm, [], f"Repeated connect/reopen ran journal_mode: {repeat_jm}")
+                with reopened.ro_connect() as db:
+                    mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+                self.assertEqual(mode.lower(), "wal")
+
+                traces.clear()
+                del_store = bridge.Store(del_path)
+                del_jm = [s for s in traces if "journal_mode" in s.lower()]
+                self.assertEqual(del_jm, [], f"Existing delete DB ran journal_mode: {del_jm}")
+                with del_store.ro_connect() as db:
+                    del_mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+                self.assertEqual(del_mode.lower(), "delete")
+
+    def test_connect_and_ro_connect_set_busy_timeout_15000(self):
+        self.assertEqual(getattr(bridge, "BUSY_TIMEOUT_MS", None), 15000)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = bridge.Store(Path(tmp) / "bt.sqlite3")
+            with store.connect() as db:
+                self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone()[0], 15000)
+            with store.ro_connect() as db:
+                self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone()[0], 15000)
+                self.assertEqual(db.execute("PRAGMA query_only").fetchone()[0], 1)
+
+    def test_discriminative_reader_transaction_delete_locks_wal_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            del_path = tmp_path / "delete.sqlite3"
+            wal_path = tmp_path / "wal.sqlite3"
+
+            with closing(sqlite3.connect(del_path)) as init_db:
+                init_db.execute("PRAGMA journal_mode=DELETE")
+                init_db.execute("CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, owner TEXT, data TEXT)")
+                init_db.execute("CREATE TABLE IF NOT EXISTS events (task TEXT, token TEXT, data TEXT, PRIMARY KEY(task,token))")
+                init_db.commit()
+
+            with patch.object(bridge, "BUSY_TIMEOUT_MS", 200, create=True):
+                del_store = bridge.Store(del_path)
+                t_del = del_store.create(self.origin, "local", "omp", tmp, "delete lock probe", False)
+                del_reader = sqlite3.connect(del_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)
+                try:
+                    del_reader.execute("PRAGMA query_only=ON")
+                    del_reader.execute("BEGIN")
+                    del_reader.execute("SELECT id FROM tasks").fetchall()
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                        del_store.event(t_del["id"], "1:1", "tool", "read pending", turn=1)
+                finally:
+                    try:
+                        del_reader.rollback()
+                    finally:
+                        del_reader.close()
+
+                wal_store = bridge.Store(wal_path)
+                t_wal = wal_store.create(self.origin, "local", "omp", tmp, "wal lock probe", False)
+                wal_reader = sqlite3.connect(wal_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)
+                try:
+                    wal_reader.execute("PRAGMA query_only=ON")
+                    wal_reader.execute("BEGIN")
+                    wal_reader.execute("SELECT id FROM tasks").fetchall()
+                    seq = wal_store.event(t_wal["id"], "1:1", "tool", "read pending", turn=1)
+                    self.assertTrue(seq)
+                finally:
+                    try:
+                        wal_reader.rollback()
+                    finally:
+                        wal_reader.close()
+
+                evs = wal_store.events(t_wal["id"], self.origin)
+                self.assertEqual(len(evs), 1)
+                self.assertEqual(evs[0]["text"], "read pending")
 
 
 if __name__ == "__main__":

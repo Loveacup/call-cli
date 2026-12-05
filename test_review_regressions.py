@@ -134,9 +134,15 @@ class ReviewRegressions(unittest.TestCase):
         release = threading.Event()
         def hold():
             with self.c.store.connect() as db:
-                db.execute('BEGIN EXCLUSIVE')
-                ready.set()
-                release.wait(2)
+                try:
+                    db.execute('PRAGMA locking_mode=EXCLUSIVE')
+                    db.execute('BEGIN EXCLUSIVE')
+                    ready.set()
+                    release.wait(2)
+                finally:
+                    db.rollback()
+                    db.execute('PRAGMA locking_mode=NORMAL')
+                    db.execute('SELECT 1').fetchall()
         thread = threading.Thread(target=hold)
         thread.start()
         self.assertTrue(ready.wait(2))
