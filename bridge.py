@@ -160,7 +160,8 @@ _HERMES_COMPACT_FIELDS = frozenset({
     'process_id', 'runner_pid', 'question_id', 'questions', 'answers', 'commands',
     'interaction_seq', 'intervention', 'settlement_note', 'native_phase', 'native_observation',
     'native_permission', 'native_cleanup', 'native_cancel', 'native_result',
-    'coordination_ledger', 'isolation', 'resource',
+    'coordination_ledger', 'isolation', 'resource', 'release_epoch',
+    'exit_code', 'stop_reason', 'launch_id', 'timeout', 'close_diagnostic',
 })
 _NATIVE_RESULT_PREVIEW_CHARS = 400
 
