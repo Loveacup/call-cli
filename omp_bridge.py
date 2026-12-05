@@ -91,6 +91,7 @@ class HostBridge(Collaboration):
             'dialogue': {'task_id', 'prompt', 'command_id', 'expected_turn', 'question_id', 'question_ids', 'blocker_interaction_seq', 'target_command_id', 'withdraw'},
             'permission': {'task_id', 'expected_turn', 'command_id', 'permission_id', 'script_sha256', 'decision'},
             'intervene': {'task_id', 'prompt', 'command_id', 'clear_timeout', 'expected_turn'}, 'cancel': {'task_id'}, 'close': {'task_id'},
+            'converge': {'task_id', 'expected_turn'},
             'settle_lost_runner': {'task_id', 'expected_turn'},
             'release_only': {'task_id', 'expected_turn', 'abandon'},
             'recovery_status': {'task_id'},
@@ -142,7 +143,7 @@ class HostBridge(Collaboration):
             return {'events': self.public(result)}
         if action == 'wait':
             return self.public(result)
-        if action in {'recovery_status', 'settle_lost_runner'}:
+        if action in {'recovery_status', 'settle_lost_runner', 'converge'}:
             return result
         pub = self.public(result)
         pub['owned_by_bound_host'] = bool(
@@ -151,7 +152,10 @@ class HostBridge(Collaboration):
                 bound_origin,
             )
         )
-        return {'task': pub}
+        response = {'task': pub}
+        if action == 'close' and 'worktree_cleanup' in result:
+            response['worktree_cleanup'] = result['worktree_cleanup']
+        return response
 
 
 def main():

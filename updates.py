@@ -21,6 +21,12 @@ def device_lock(task,exclusive=False,wait=True,root=None):
     root.mkdir(parents=True,exist_ok=True,mode=0o700)
     key=task.get('device_key',task['device'])
     path=root/(hashlib.sha256(key.encode()).hexdigest()+'.lock')
+    with file_lock(path, exclusive=exclusive, wait=wait) as acquired:
+        yield acquired
+
+
+@contextmanager
+def file_lock(path, *, exclusive, wait=True):
     with path.open('a') as handle:
         flags=fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
         try:

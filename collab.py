@@ -22,22 +22,24 @@ if __package__:
     from .bridge import (Store, build_origin_context, build_runtime_links, project_public_task,
                          READ_ONLY_ACTIONS, ACTIVE_STATES, SETTLED_STATES, normalize_group)
     from .runner import control as runner_control
-    from .updates import device_lock
+    from .updates import device_lock, file_lock
     from .backend_contract import ModelSelectionError
     from .backends import BACKENDS, prepare_start
     from .recovery import _runner_inactive
-    from .git_worktree import WorktreeError, prepare_sibling_worktree
+    from .git_worktree import (WorktreeError, check_managed_worktree, cleanup_worktree,
+                               converge_worktree_to_target, prepare_sibling_worktree)
     from .transport import device_identity
 else:
     from origin import Origin
     from bridge import (Store, build_origin_context, build_runtime_links, project_public_task,
                         READ_ONLY_ACTIONS, ACTIVE_STATES, SETTLED_STATES, normalize_group)
     from runner import control as runner_control
-    from updates import device_lock
+    from updates import device_lock, file_lock
     from backend_contract import ModelSelectionError
     from backends import BACKENDS, prepare_start
     from recovery import _runner_inactive
-    from git_worktree import WorktreeError, prepare_sibling_worktree
+    from git_worktree import (WorktreeError, check_managed_worktree, cleanup_worktree,
+                              converge_worktree_to_target, prepare_sibling_worktree)
     from transport import device_identity
 
 DEFAULT_DB = Path.home()/'.hermes/plugin-data/call-cli/tasks.sqlite3'
@@ -59,10 +61,17 @@ def prepare_isolation(cwd, task_id):
             check=True, capture_output=True, text=True,
         ).stdout.rstrip('\n')).resolve()
         relative = path.relative_to(root)
+        current = subprocess.run(
+            ['git', '-C', str(root), 'symbolic-ref', '--quiet', 'HEAD'],
+            capture_output=True, text=True,
+        )
+        target_ref = current.stdout.rstrip('\n')
+        if current.returncode != 0 or not target_ref.startswith('refs/heads/'):
+            raise ValueError('isolate requires a named local target branch')
         suffix = task_id[:8]
         prepared = prepare_sibling_worktree(
             root, root.with_name(f'{root.name}-wt-{suffix}'),
-            branch=f'call/{suffix}', start_point='HEAD',
+            branch=f'call/{suffix}', start_point=target_ref,
             target_subdir='' if path == root else relative.as_posix(),
         )
     except subprocess.CalledProcessError as exc:
@@ -74,36 +83,125 @@ def prepare_isolation(cwd, task_id):
         'worktree': prepared['worktree_root'],
         'branch': prepared['branch'],
         'subdir': prepared['relative_subdir'],
+        'base_commit': prepared['base_commit'],
+        'target_branch': target_ref.removeprefix('refs/heads/'),
     }
 
 
 def create_start_task(store, origin, device, agent, cwd, prompt, write, resource, *, isolate=False, **fields):
-    """Create a task and return metadata to persist with its other start fields."""
+    """Persist the isolation coordinates in the initial task insert, before launch."""
     if not isinstance(isolate, bool):
         raise ValueError('isolate must be a boolean')
     if not isolate:
         return store.create(origin, device, agent, cwd, prompt, write, resource,
-                            device_key=device_identity(device), **fields), {}
+                            device_key=device_identity(device), **fields)
     if write is not True or device != 'local':
         raise ValueError('isolate requires write=True and device=local')
     task_id = uuid.uuid4().hex[:16]
     cwd, isolation = prepare_isolation(cwd, task_id)
     try:
-        task = store.create(origin, device, agent, cwd, prompt, write, resource,
-                            device_key=device_identity(device), task_id=task_id, **fields)
+        return store.create(origin, device, agent, cwd, prompt, write, resource,
+                            device_key=device_identity(device), task_id=task_id, isolation=isolation, **fields)
     except Exception as exc:
         try:
-            subprocess.run(
-                ['git', '-C', isolation['repo_root'], 'worktree', 'remove', isolation['worktree']],
-                check=True, capture_output=True, text=True,
-            )
-        except (OSError, subprocess.CalledProcessError) as rollback:
-            detail = rollback.stderr.strip() if isinstance(rollback, subprocess.CalledProcessError) else str(rollback)
-            raise ValueError(
-                f'{exc}; could not remove isolated worktree {isolation["worktree"]}: {detail}'
-            ) from exc
+            with _isolation_repo_lock(isolation['repo_root']):
+                result = _clean_isolation_checkout(isolation)
+        except (OSError, WorktreeError) as rollback:
+            raise ValueError(f'{exc}; isolated worktree rollback failed: {rollback}') from exc
+        if not result['cleaned'] or not result['branch_deleted']:
+            detail = '; '.join(result['retain_reasons']) or result['branch_retain_reason']
+            raise ValueError(f'{exc}; isolated worktree rollback incomplete: {detail}') from exc
         raise
-    return task, {'isolation': isolation}
+
+
+@contextmanager
+def _isolation_repo_lock(repo_root):
+    common = subprocess.run(
+        ['git', '-C', repo_root, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+        capture_output=True, text=True,
+    )
+    if common.returncode != 0:
+        raise WorktreeError('cannot locate the recorded repository Git directory')
+    # All linked checkouts and all local host/DB processes share this lock.
+    path = Path(common.stdout.rstrip('\n')).resolve() / 'call-cli-worktree.lock'
+    with file_lock(path, exclusive=True):
+        yield
+
+
+def _isolation_coordinates(task):
+    isolation = task.get('isolation')
+    if (task['device'] != 'local' or not isinstance(isolation, dict)
+            or not all(isinstance(isolation.get(key), str) and isolation[key] for key in
+                       ('repo_root', 'worktree', 'branch', 'base_commit', 'target_branch'))):
+        raise ValueError('task has no complete local worktree isolation record (including base_commit and target_branch)')
+    return isolation
+
+
+def _retained_worktree(reason):
+    return dict(cleaned=False, branch_deleted=False, disposition='retained_with_reason', retain_reasons=[reason])
+
+
+def _clean_isolation_checkout(isolation):
+    worktree, branch = isolation['worktree'], isolation['branch']
+    checkout = check_managed_worktree(isolation['repo_root'], worktree, branch)
+    if checkout is None:
+        return dict(cleaned=True, branch_deleted=True, disposition='already_absent', retain_reasons=[])
+    base = isolation['base_commit']
+    target_ref = base if checkout['head'] == base else f"refs/heads/{isolation['target_branch']}"
+    result = cleanup_worktree(worktree, target_ref=target_ref, delete_branch=True)
+    # Close proves only retention safety, not independent business verification.
+    result.pop('verified')
+    return result
+
+
+def close_isolated_worktree(store, task, receipt):
+    """After session close, remove only the recorded checkout with no unique work."""
+    if 'isolation' not in task:
+        return None
+    if receipt['state'] != 'released' or task['state'] != 'closed' or not _runner_inactive(task):
+        return _retained_worktree('session close or runner inactivity not confirmed')
+    try:
+        isolation = _isolation_coordinates(task)
+        with _isolation_repo_lock(isolation['repo_root']), store.connect() as db:
+            # Exclude new writers in this DB until Git has finished removing the checkout.
+            db.execute('BEGIN IMMEDIATE')
+            if store._has_conflicting_writer(db, dict(task, cwd=isolation['worktree'])):
+                return _retained_worktree('active writer owns the worktree or a subdirectory')
+            return _clean_isolation_checkout(isolation)
+    except (ValueError, WorktreeError, OSError) as exc:
+        return _retained_worktree(str(exc))
+    except sqlite3.OperationalError as exc:
+        if 'locked' not in str(exc):
+            raise
+        return _retained_worktree('task database is busy; retry close to recheck worktree safety')
+
+
+def converge_task(store, origin, task_id, *, expected_turn=None):
+    """Explicitly harvest and integrate one settled isolated task into its saved target."""
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise ValueError('converge requires exact task_id')
+    observed = store.get(task_id, origin)
+    isolation = _isolation_coordinates(observed)
+    repo_root, worktree = isolation['repo_root'], isolation['worktree']
+    with _isolation_repo_lock(repo_root), store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        task = store._owned(db, task_id, origin)
+        store._check_intent(task, observed['turn'] if expected_turn is None else expected_turn)
+        if task.get('isolation') != isolation:
+            raise ValueError('task isolation changed while waiting to converge')
+        if (task['state'] not in ('completed', 'cancelled', 'closed') or not _runner_inactive(task)
+                or task.get('native_resume_session_id') or task.get('intervention', {}).get('status') == 'pending'):
+            raise ValueError('converge requires a settled task without an active runner or pending continuation')
+        if store._has_conflicting_writer(db, dict(task, cwd=worktree)):
+            raise ValueError('active writer owns the isolated worktree')
+        if store._has_conflicting_writer(db, dict(task, cwd=repo_root, resource='')):
+            raise ValueError('active writer owns the integration target')
+        if check_managed_worktree(repo_root, worktree, isolation['branch']) is None:
+            raise ValueError('task worktree and branch are already absent')
+        return converge_worktree_to_target(
+            worktree, target_dir=repo_root,
+            base_commit=isolation['base_commit'], target_branch=isolation['target_branch'],
+        )
 
 
 def _cli_principal():
@@ -285,13 +383,13 @@ class Collaboration:
         surface = 'omp-extension' if origin.profile == 'omp-extension' else 'standalone'
         context = (_origin_context if isinstance(_origin_context, dict) else
                    build_origin_context(surface=surface, platform=origin.platform, source=origin.platform))
-        task, isolation = create_start_task(
+        task = create_start_task(
             self.store, origin, device, agent, cwd, prompt, write, resource,
             isolate=isolate, skills=skills, initiating_surface=surface, group=group, origin_context=context,
         )
         task = self.store.update(task['id'], shell=remote_shell, timeout=timeout,
                                  needs_session=True, acpx_created=False, session_creation_attempted=False,
-                                 **fields, **isolation)
+                                 **fields)
         self._dispatch(task)
         return self.status(client, task['id'])
 
@@ -416,15 +514,23 @@ class Collaboration:
         return dict(_public_task_with_links(task),
                     recovery=recovery_card(task, host=host), close_receipt=public_close_receipt(receipt))
 
+    def converge(self, client, task_id, *, expected_turn=None):
+        return converge_task(self.store, self.origin(client), task_id, expected_turn=expected_turn)
+
     def close(self, client, task_id):
         from release import close_task
         origin = self.origin(client)
         receipt = close_task(self.store, origin, task_id)
+        current = self.store.get(task_id, origin)
         if receipt['state'] == 'released':
             from skills import cleanup
-            cleanup(self.store, self.store.get(task_id, origin))
+            cleanup(self.store, current)
         from recovery import public_close_receipt
-        return dict(self.status(client, task_id), close_receipt=public_close_receipt(receipt))
+        result = dict(self.status(client, task_id), close_receipt=public_close_receipt(receipt))
+        worktree_cleanup = close_isolated_worktree(self.store, current, receipt)
+        if worktree_cleanup is not None:
+            result['worktree_cleanup'] = worktree_cleanup
+        return result
 
     def origin(self, client):
         if not self.store.path.exists() or client.startswith('sha256:'):
@@ -492,6 +598,7 @@ def main(argv=None):
     start.add_argument('--write', action='store_true',
                        help='Reserve exclusive Call-CLI single-writer workspace/resource lock for this task')
     start.add_argument('--resource', default='')
+    start.add_argument('--isolate', action='store_true', help='Start a local writer in a sibling Git worktree')
     start.add_argument('--timeout', type=lambda value: None if value == 'none' else float(value),
                        help='Uncommon explicit hard execution limit in seconds, not a review reminder; omitted or none means no execution deadline')
     start.add_argument('--prompt', required=True)
@@ -501,9 +608,11 @@ def main(argv=None):
     start.add_argument('--skills-json', help='JSON array of selections including optional source provenance')
     list_parser = sub.add_parser('list')
     list_parser.add_argument('--group', help='Filter listed tasks within this client origin by group label')
-    for action in ['status', 'events', 'wait', 'reply', 'dialogue', 'permission', 'intervene', 'cancel', 'close', 'settle_lost_runner', 'release_only', 'recovery_status']:
+    for action in ['status', 'events', 'wait', 'reply', 'dialogue', 'permission', 'intervene', 'cancel', 'close', 'converge', 'settle_lost_runner', 'release_only', 'recovery_status']:
         p = sub.add_parser(action)
         p.add_argument('--task', required=True)
+        if action == 'converge':
+            p.add_argument('--expected-turn', type=int, help='Observed turn; reject a stale convergence intent')
         if action == 'settle_lost_runner':
             p.add_argument('--expected-turn', type=int, required=True,
                            help='Observed active turn for proving runner death and fencing stale writes before release_only')

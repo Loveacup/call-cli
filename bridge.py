@@ -288,7 +288,7 @@ class Store:
             db.close()
 
     def create(self, origin, device, agent, cwd, prompt, write, resource='', device_key=None, skills=None,
-               *, initiating_surface=None, group=None, origin_context=None, task_id=None):
+               *, initiating_surface=None, group=None, origin_context=None, task_id=None, isolation=None):
         group = normalize_group(group)
         surface = initiating_surface or 'unknown'
         context = (origin_context if isinstance(origin_context, dict) else
@@ -300,6 +300,8 @@ class Store:
                     resource=resource, state='queued', turn=1, process_id='', question_id='', questions=[], answers={},
                     controller=dataclasses.asdict(origin), control_epoch=1, initiating_surface=surface,
                     group=group, origin_context=context)
+        if isolation is not None:
+            data['isolation'] = isolation
         if surface == 'standalone':
             # Persist the pre-launch facts in the first commit, not in a later
             # preparation transaction that an interrupted caller may never reach.

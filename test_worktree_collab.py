@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -251,6 +252,7 @@ class StoreWorktreeIntegrationTests(unittest.TestCase):
         self.assertEqual(task['isolation'], {
             'repo_root': str(self.repo_root), 'worktree': str(worktree),
             'branch': branch, 'subdir': 'packages/app',
+            'base_commit': self.initial_commit, 'target_branch': 'main',
         })
         self.assertEqual(_git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.strip(), branch)
 
@@ -285,6 +287,248 @@ class StoreWorktreeIntegrationTests(unittest.TestCase):
             app.start(client, prompt='edit remotely', cwd=str(self.repo_root),
                       device='ssh', write=True, isolate=True)
         self.assertEqual(app.list(client), [])
+
+
+class IsolatedTaskLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo = self.root / 'repo'
+        _init_repo(self.repo)
+        self.app = Collaboration(self.root / 'tasks.sqlite3', launch=lambda task: None)
+        self.client = self.app.connect('codex')['client_id']
+
+    def finish(self, app, tid):
+        app.store.update(tid, state='running')
+        app.store.finish_turn(tid, 1, 'completed', 0, 'end_turn')
+
+    def start(self):
+        task = self.app.start(self.client, prompt='edit in isolation', cwd=str(self.repo),
+                              write=True, isolate=True)
+        isolation = task['isolation']
+        return task['id'], Path(isolation['worktree']), isolation['branch']
+
+    def assertRemoved(self, tree, branch):
+        self.assertFalse(tree.exists())
+        self.assertEqual(_git(self.repo, 'branch', '--list', branch).stdout, '')
+        self.assertNotIn(f'worktree {tree}\n', _git(self.repo, 'worktree', 'list', '--porcelain').stdout)
+
+    def test_converge_uses_dispatch_base_when_target_already_contains_first_worker_commit(self):
+        tid, tree, branch = self.start()
+        (tree / 'app.txt').write_text('committed in worker\n')
+        _git(tree, 'commit', '-am', 'first worker commit')
+        _git(self.repo, 'merge', '--ff-only', branch)
+        (self.repo / 'upstream.txt').write_text('new main commit\n')
+        _git(self.repo, 'add', 'upstream.txt')
+        _git(self.repo, 'commit', '-m', 'main advanced')
+        (tree / 'delivered.txt').write_text('uncommitted worker output\n')
+        self.finish(self.app, tid)
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = collab.main(['--db', str(self.app.store.path), '--client', self.client,
+                              'converge', '--task', tid])
+        self.assertEqual(rc, 0, out.getvalue())
+        result = json.loads(out.getvalue())
+        self.assertTrue(result['integrated'])
+        self.assertEqual(result['changed_files'], ['app.txt', 'delivered.txt'])
+        self.assertEqual(self.app.status(self.client, tid)['state'], 'completed')
+        self.assertEqual((self.repo / 'app.txt').read_text(), 'committed in worker\n')
+        self.assertEqual((self.repo / 'delivered.txt').read_text(), 'uncommitted worker output\n')
+        self.assertEqual((self.repo / 'upstream.txt').read_text(), 'new main commit\n')
+        self.assertFalse(result['cleaned'])
+
+    def test_second_converge_keeps_conflict_and_both_checkout_results(self):
+        first, second = self.start(), self.start()
+        for (tid, tree, _), value in zip((first, second), ('first', 'second')):
+            (tree / 'app.txt').write_text(value + '\n')
+            self.finish(self.app, tid)
+
+        self.assertTrue(self.app.converge(self.client, first[0])['integrated'])
+        head = _git(self.repo, 'rev-parse', 'HEAD').stdout
+        result = self.app.converge(self.client, second[0])
+        self.assertEqual(result['status'], 'merge_conflict')
+        self.assertIs(result['cleaned'], False)
+        self.assertIs(result['escalation_required'], True)
+        self.assertEqual(result['conflicted_files'], ['app.txt'])
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD').stdout, head)
+        self.assertEqual(_git(self.repo, 'rev-parse', 'MERGE_HEAD').stdout,
+                         _git(second[1], 'rev-parse', 'HEAD').stdout)
+        self.assertEqual((second[1] / 'app.txt').read_text(), 'second\n')
+        self.assertIn('UU app.txt', _git(self.repo, 'status', '--porcelain').stdout)
+
+    def test_converge_serializes_same_repo_across_databases(self):
+        first = self.start()
+        other = Collaboration(self.root / 'other.sqlite3', launch=lambda task: None)
+        other_client = other.connect('pi')['client_id']
+        second = other.start(other_client, prompt='second worker', cwd=str(self.repo),
+                             write=True, isolate=True)
+        (first[1] / 'app.txt').write_text('first\n')
+        (Path(second['cwd']) / 'app.txt').write_text('second\n')
+        self.finish(self.app, first[0])
+        self.finish(other, second['id'])
+        entered, unblock = self.root / 'merge-entered', self.root / 'merge-unblock'
+        hook = self.repo / '.git/hooks/pre-merge-commit'
+        hook.write_text('#!/bin/sh\n: > "$CALLCLI_TEST_ENTERED"\n'
+                        'while [ ! -e "$CALLCLI_TEST_UNBLOCK" ]; do sleep 0.02; done\n')
+        hook.chmod(0o700)
+        _git(self.repo, 'config', 'core.hooksPath', str(hook.parent))
+
+        def invoke(app, client, tid):
+            import os
+            env = dict(os.environ, CALLCLI_TEST_ENTERED=str(entered), CALLCLI_TEST_UNBLOCK=str(unblock))
+            return subprocess.Popen([sys.executable, '-B', collab.__file__,
+                                     '--db', str(app.store.path), '--client', client,
+                                     'converge', '--task', tid], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        with invoke(self.app, self.client, first[0]) as a:
+            try:
+                deadline = time.monotonic() + 5
+                while not entered.exists() and a.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(entered.exists(), a.communicate(timeout=1) if a.poll() is not None else '')
+                with invoke(other, other_client, second['id']) as b:
+                    try:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            b.communicate(timeout=0.4)
+                    finally:
+                        unblock.touch()
+                    stdout_b, stderr_b = b.communicate(timeout=5)
+                    self.assertEqual(b.returncode, 0, stderr_b or stdout_b)
+                    self.assertEqual(json.loads(stdout_b)['status'], 'merge_conflict')
+            finally:
+                unblock.touch()
+            stdout_a, stderr_a = a.communicate(timeout=5)
+            self.assertEqual(a.returncode, 0, stderr_a or stdout_a)
+            self.assertTrue(json.loads(stdout_a)['integrated'])
+
+    def test_converge_refuses_live_task_stale_turn_and_target_writer(self):
+        tid, tree, _ = self.start()
+        (tree / 'app.txt').write_text('not yet admitted\n')
+        with self.assertRaisesRegex(ValueError, 'requires a settled task'):
+            self.app.converge(self.client, tid)
+        self.finish(self.app, tid)
+        with self.assertRaisesRegex(ValueError, 'Observed turn is stale'):
+            self.app.converge(self.client, tid, expected_turn=2)
+        self.app.start(self.client, prompt='edit in target', cwd=str(self.repo), write=True)
+        with self.assertRaisesRegex(ValueError, 'active writer owns the integration target'):
+            self.app.converge(self.client, tid, expected_turn=1)
+        self.assertEqual((self.repo / 'app.txt').read_text(), 'base v1\n')
+        self.assertEqual(_git(tree, 'status', '--porcelain').stdout, ' M app.txt\n')
+
+    def test_hermes_and_omp_converge_then_close_the_same_isolated_task(self):
+        from omp_bridge import HostBridge
+        from test_plugin import Ctx, load_plugin
+
+        mod = load_plugin()
+        home = self.root / 'hermes'
+        env = {'HERMES_SESSION_ID': 's1', 'HERMES_SESSION_KEY': 'key'}
+        ctx = Ctx()
+        hermes = mod.Coordinator(ctx, home, lambda k, d='': env.get(k, d))
+        bridge = HostBridge(self.root / 'omp.sqlite3', launch=lambda task: None)
+        host = {'session_id': 'omp-session', 'agent_id': 'omp-agent'}
+        cap = bridge.bind(host)
+        for name, handle in (
+            ('hermes', hermes.handle),
+            ('omp', lambda args: bridge.handle(host, cap, args)),
+        ):
+            with self.subTest(host=name):
+                task = handle(dict(action='start', agent='codex', cwd=str(self.repo),
+                                   prompt='edit in isolation', write=True, isolate=True))['task']
+                tid = task['id']
+                tree = Path(task['cwd'])
+                (tree / f'{name}.txt').write_text(name + '\n')
+                handle(dict(action='cancel', task_id=tid))
+                converged = handle(dict(action='converge', task_id=tid, expected_turn=1))
+                self.assertTrue(converged['integrated'])
+                self.assertEqual(converged['changed_files'], [f'{name}.txt'])
+                self.assertEqual((self.repo / f'{name}.txt').read_text(), name + '\n')
+                closed = handle(dict(action='close', task_id=tid))
+                self.assertEqual(closed['task']['state'], 'closed')
+                self.assertTrue(closed['worktree_cleanup']['branch_deleted'])
+                self.assertRemoved(tree, task['isolation']['branch'])
+
+    def test_close_cleans_unused_and_merged_trees_without_changing_target(self):
+        unused, merged = self.start(), self.start()
+        (merged[1] / 'app.txt').write_text('already integrated\n')
+        _git(merged[1], 'commit', '-am', 'integrated worker')
+        _git(self.repo, 'merge', '--ff-only', merged[2])
+        head = _git(self.repo, 'rev-parse', 'HEAD').stdout
+        for tid, tree, branch in (unused, merged):
+            with self.subTest(branch=branch):
+                self.app.cancel(self.client, tid)
+                closed = self.app.close(self.client, tid)
+                self.assertEqual(closed['state'], 'closed')
+                self.assertIs(closed['worktree_cleanup']['cleaned'], True)
+                self.assertIs(closed['worktree_cleanup']['branch_deleted'], True)
+                self.assertRemoved(tree, branch)
+                self.assertIs(self.app.close(self.client, tid)['worktree_cleanup']['cleaned'], True)
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD').stdout, head)
+
+    def test_close_retains_dirty_unmerged_ignored_and_squashed_work(self):
+        cases = ('dirty', 'unmerged', 'ignored', 'squashed', 'rebased')
+        for case in cases:
+            with self.subTest(case=case):
+                tid, tree, branch = self.start()
+                (tree / 'app.txt').write_text(case + '\n')
+                if case in {'unmerged', 'squashed', 'rebased'}:
+                    _git(tree, 'commit', '-am', case)
+                if case == 'squashed':
+                    _git(self.repo, 'merge', '--squash', branch)
+                    _git(self.repo, 'commit', '-m', 'a different commit with the same change')
+                if case == 'rebased':
+                    (self.repo / 'upstream.txt').write_text('target-only change\n')
+                    _git(self.repo, 'add', 'upstream.txt')
+                    _git(self.repo, 'commit', '-m', 'main moved')
+                    _git(self.repo, 'cherry-pick', branch)
+                if case == 'ignored':
+                    _git(tree, 'restore', 'app.txt')
+                    with (self.repo / '.git/info/exclude').open('a') as handle:
+                        handle.write('\nignored.txt\n')
+                    (tree / 'ignored.txt').write_text('local data\n')
+                self.app.cancel(self.client, tid)
+                head = _git(self.repo, 'rev-parse', 'HEAD').stdout
+                work_head = _git(tree, 'rev-parse', 'HEAD').stdout
+                closed = self.app.close(self.client, tid)
+                self.assertEqual(closed['state'], 'closed')
+                result = closed['worktree_cleanup']
+                self.assertIs(result['cleaned'], False)
+                reason = {'dirty': 'uncommitted', 'ignored': 'ignored'}.get(case, 'not merged')
+                reasons = ' '.join(result['retain_reasons'])
+                self.assertIn(reason, reasons)
+                if case == 'squashed':
+                    self.assertIn('identical tracked content', reasons)
+                if case == 'rebased':
+                    self.assertIn('git cherry found patch-equivalent commits', reasons)
+                self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD').stdout, head)
+                self.assertEqual(_git(tree, 'rev-parse', 'HEAD').stdout, work_head)
+                if case == 'ignored':
+                    self.assertEqual((tree / 'ignored.txt').read_text(), 'local data\n')
+                else:
+                    self.assertEqual((tree / 'app.txt').read_text(), case + '\n')
+
+    def test_close_refuses_cleanup_when_task_branch_is_checked_out_in_target(self):
+        tid, tree, branch = self.start()
+        _git(tree, 'switch', '--detach')
+        _git(self.repo, 'switch', branch)
+        self.app.cancel(self.client, tid)
+        result = self.app.close(self.client, tid)['worktree_cleanup']
+        self.assertIs(result['cleaned'], False)
+        self.assertIn('checked out', ' '.join(result['retain_reasons']))
+        self.assertTrue(tree.is_dir())
+        self.assertEqual(_git(self.repo, 'branch', '--show-current').stdout.strip(), branch)
+
+    def test_store_create_failure_leaves_no_worktree_or_branch(self):
+        before = _git(self.repo, 'worktree', 'list', '--porcelain').stdout
+        with patch.object(self.app.store, 'create', side_effect=RuntimeError('store unavailable')):
+            with self.assertRaisesRegex(RuntimeError, 'store unavailable'):
+                self.start()
+        self.assertEqual(list(self.root.glob('repo-wt-*')), [])
+        self.assertEqual(_git(self.repo, 'worktree', 'list', '--porcelain').stdout, before)
+        self.assertEqual(_git(self.repo, 'branch', '--list', 'call/*').stdout, '')
+        self.assertEqual(self.app.list(self.client), [])
 
 
 class GitWorktreeHelperTests(unittest.TestCase):
@@ -567,13 +811,18 @@ class GitWorktreeHelperTests(unittest.TestCase):
         )
         self.assertNotIn('--force', safe_res['command'])
         self.assertNotIn('-f', safe_res['command'])
-        self.assertIsNotNone(safe_res['branch_cleanup_command'])
-        self.assertNotIn('-D', safe_res['branch_cleanup_command'])
-        self.assertNotIn('--force', safe_res['branch_cleanup_command'])
+        self.assertIsNone(safe_res['branch_cleanup_command'])
+        refused = self.gw.cleanup_worktree(wt_dir, target_ref='integration-branch')
+        self.assertFalse(refused['cleaned'])
+        self.assertIn('no remaining checkout', ' '.join(refused['retain_reasons']))
+        self.assertTrue(wt_dir.is_dir())
 
-        # Executing the emitted non-force command cleanly removes the worktree.
-        subprocess.run(safe_res['command'], capture_output=True, text=True, check=True)
-        self.assertFalse(wt_dir.exists())
+        # With the merged target checked out, both non-forced operations can succeed.
+        _git(self.repo_root, 'checkout', 'integration-branch')
+        cleanup = self.gw.cleanup_worktree(wt_dir, target_ref='integration-branch')
+        self.assertTrue(cleanup['cleaned'])
+        self.assertTrue(cleanup['branch_deleted'])
+        self.assertEqual(_git(self.repo_root, 'branch', '--list', 'feat/cleanup').stdout, '')
 
     def test_cli_smoke_prepare_inspect_check_cleanup_and_errors(self):
         script = str(Path(__file__).with_name('git_worktree.py'))

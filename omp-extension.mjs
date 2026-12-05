@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
-const actions = new Set(['start', 'list', 'status', 'events', 'reply', 'dialogue', 'permission', 'intervene', 'cancel', 'close', 'settle_lost_runner', 'release_only', 'recovery_status']);
+const actions = new Set(['start', 'list', 'status', 'events', 'reply', 'dialogue', 'permission', 'intervene', 'cancel', 'close', 'converge', 'settle_lost_runner', 'release_only', 'recovery_status']);
 const readOnlyActions = new Set(['list', 'status', 'events', 'recovery_status']);
 const fields = new Set(['action', 'task_id', 'agent', 'device', 'cwd', 'prompt', 'write', 'isolate', 'resource', 'clear_timeout', 'model', 'effort', 'agy_approval', 'agy_swarm', 'agy_worker_model', 'agy_mode', 'remote_shell', 'skills', 'group', 'question_id', 'question_ids', 'blocker_interaction_seq', 'command_id', 'target_command_id', 'withdraw', 'expected_turn', 'after', 'permission_id', 'script_sha256', 'decision', 'abandon']);
 const terminal = new Set(['completed', 'cancelled', 'unknown', 'closed']);
@@ -249,7 +249,7 @@ export function createAdapter(pi, {request = bridgeRequest, db = process.env.CAL
 export default function register(pi) {
   const adapter = createAdapter(pi);
   const z = pi.zod;
-  pi.registerTool({name: 'call_cli_omp', label: 'Call CLI', description: 'Coordinate an exact task from this OMP host session. Host identity is injected, never model supplied. Events return as queued follow-ups; not steer.',
+  pi.registerTool({name: 'call_cli_omp', label: 'Call CLI', description: 'Coordinate an exact task from this OMP host session. Explicit converge harvests and merges a settled isolated task into its saved target; close never merges. Host identity is injected, never model supplied. Events return as queued follow-ups; not steer.',
     parameters: z.object({action: z.enum([...actions]), task_id: z.string().optional(), agent: z.enum(['omp', 'codex', 'pi', 'agy', 'kiro']).optional(),
       abandon: z.boolean().optional().describe('release_only only: accept possible active native/detached work and release ownership without stop proof'),
       device: z.string().optional(), cwd: z.string().optional(), prompt: z.string().optional(), write: z.boolean().optional(), isolate: z.boolean().optional(), resource: z.string().optional(),

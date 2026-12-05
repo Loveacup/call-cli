@@ -176,9 +176,35 @@ def _resolve_worktree_context(worktree_root):
     return wt_path, entries[0]['path'], match
 
 
-def _uncommitted_porcelain_lines(wt_path):
+def check_managed_worktree(repo_root, worktree_root, branch):
+    """Validate the recorded checkout and branch; return None only when both are gone."""
+    wt_path = Path(worktree_root)
+    entries = _list_worktrees(repo_root)
+    branch_ref = f'refs/heads/{branch}'
+    if any(entry['branch'] == branch_ref and entry['path'] != wt_path for entry in entries):
+        raise WorktreeError('task branch is checked out in another worktree')
+    match = next((entry for entry in entries if entry['path'] == wt_path), None)
+    if match is None and not wt_path.exists() and not wt_path.is_symlink():
+        refs = _run_git(repo_root, 'for-each-ref', '--format=%(refname)', '--', branch_ref)
+        if branch_ref not in refs.stdout.splitlines():
+            return None
+        raise WorktreeError('task worktree is absent; task branch absence was not confirmed')
+    if (match is None or wt_path == entries[0]['path'] or wt_path == Path(repo_root)
+            or wt_path.resolve() != wt_path or not wt_path.is_dir()):
+        raise WorktreeError('recorded task path is not the registered isolated worktree')
+    if match['branch'] != branch_ref:
+        raise WorktreeError('recorded worktree is no longer on the task branch')
+    if match['locked'] or match['prunable']:
+        raise WorktreeError('recorded worktree is locked or prunable')
+    _, actual_repo, _ = _resolve_worktree_context(wt_path)
+    if actual_repo != entries[0]['path']:
+        raise WorktreeError('recorded task worktree belongs to another repository')
+    return match
+
+
+def _uncommitted_porcelain_lines(wt_path, *args):
     # Preserve raw porcelain prefixes (leading spaces matter for unstaged edits).
-    res = _run_git(wt_path, 'status', '--porcelain', '--untracked-files=all')
+    res = _run_git(wt_path, 'status', '--porcelain', '--untracked-files=all', *args)
     return [line for line in res.stdout.splitlines() if line]
 
 
@@ -273,21 +299,22 @@ def _conflicted_files(cwd):
 
 
 def _named_branch(cwd):
-    sym = _run_git(cwd, 'symbolic-ref', '--quiet', '--short', 'HEAD', check=False)
-    if sym.returncode != 0 or not sym.stdout.strip():
-        return None
-    return sym.stdout.strip()
+    sym = _run_git(cwd, 'symbolic-ref', '--quiet', 'HEAD', check=False)
+    ref = sym.stdout.strip()
+    if sym.returncode == 0 and ref.startswith('refs/heads/'):
+        return ref.removeprefix('refs/heads/')
+    return None
 
 
 def _find_branch_delete_cwd(entries, wt_path, wt_head, target_ref, target_sha):
     main_root = entries[0]['path']
-    target_branch_ref = f'refs/heads/{target_ref}' if target_ref else None
+    target_branch_ref = target_ref if target_ref.startswith('refs/heads/') else f'refs/heads/{target_ref}'
     candidates = []
     for entry in entries:
         epath = entry['path']
-        if epath == wt_path or entry.get('bare') or not entry.get('head'):
+        if epath == wt_path or entry['bare'] or entry['prunable'] or not entry['head']:
             continue
-        anc = _run_git(epath, 'merge-base', '--is-ancestor', wt_head, entry['head'], check=False)
+        anc = _run_git(main_root, 'merge-base', '--is-ancestor', wt_head, entry['head'], check=False)
         if anc.returncode == 0:
             score = 0
             if target_branch_ref and entry.get('branch') == target_branch_ref:
@@ -300,7 +327,7 @@ def _find_branch_delete_cwd(entries, wt_path, wt_head, target_ref, target_sha):
     if candidates:
         candidates.sort(key=lambda item: item[0], reverse=True)
         return candidates[0][1]
-    return main_root
+    return None
 
 
 def _validate_scoped_init_dir(task_dir):
@@ -634,9 +661,22 @@ def verify_cleanup_safe(worktree_root, *, target_ref, has_active_writer=False, v
     if match.get('locked'):
         reasons.append('worktree is locked')
 
-    uncommitted_files = _uncommitted_porcelain_lines(wt_path)
+    status = _uncommitted_porcelain_lines(wt_path, '--ignored=matching', '--ignore-submodules=none')
+    uncommitted_files = [line for line in status if not line.startswith('!! ')]
     if uncommitted_files:
         reasons.append(f'worktree has {len(uncommitted_files)} uncommitted or untracked file(s)')
+    if len(status) != len(uncommitted_files):
+        reasons.append('worktree contains ignored files')
+    if not reasons:
+        git_dir = Path(_run_git(wt_path, 'rev-parse', '--absolute-git-dir').stdout.strip())
+        if any((git_dir / marker).exists() for marker in (
+            'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-apply', 'rebase-merge',
+            'sequencer', 'BISECT_START', 'index.lock',
+        )):
+            reasons.append('worktree has an in-progress Git operation')
+        elif any(row[0] == 'S' or row[0].islower() for row in
+                 _run_git(wt_path, 'ls-files', '-v', '-z').stdout.split('\0') if row):
+            reasons.append('worktree index can hide local edits (skip-worktree or assume-unchanged)')
 
     target_sha = None
     if (
@@ -653,9 +693,20 @@ def verify_cleanup_safe(worktree_root, *, target_ref, has_active_writer=False, v
             reasons.append(f'invalid target_ref: {target_ref}')
         else:
             target_sha = ref_res.stdout.strip()
-            anc = _run_git(wt_path, 'merge-base', '--is-ancestor', 'HEAD', target_sha, check=False)
-            if anc.returncode != 0:
+            anc = _run_git(wt_path, 'merge-base', '--is-ancestor', head_sha, target_sha, check=False)
+            if anc.returncode == 1:
+                if not reasons:
+                    trees = _run_git(wt_path, 'rev-parse', f'{head_sha}^{{tree}}',
+                                     f'{target_sha}^{{tree}}').stdout.splitlines()
+                    if trees[0] == trees[1]:
+                        reasons.append('target has identical tracked content but different commit history (e.g. squash)')
+                    else:
+                        cherry = _run_git(wt_path, 'cherry', target_sha, head_sha).stdout.splitlines()
+                        if cherry and all(line.startswith('- ') for line in cherry):
+                            reasons.append('git cherry found patch-equivalent commits; exact history is not integrated')
                 reasons.append(f'worktree HEAD has commits not merged into target_ref ({target_ref})')
+            elif anc.returncode != 0:
+                reasons.append('cannot prove worktree HEAD ancestry in target_ref')
 
     if not verified:
         reasons.append('target verification not confirmed')
@@ -667,7 +718,8 @@ def verify_cleanup_safe(worktree_root, *, target_ref, has_active_writer=False, v
     if safe and branch:
         entries = _list_worktrees(main_root)
         del_cwd = _find_branch_delete_cwd(entries, wt_path, head_sha, target_ref, target_sha)
-        branch_cleanup_command = ['git', '-C', str(del_cwd), 'branch', '-d', branch]
+        if del_cwd is not None:
+            branch_cleanup_command = ['git', '-C', str(del_cwd), 'branch', '-d', '--', branch]
 
     return {
         'safe': safe,
@@ -696,6 +748,9 @@ def cleanup_worktree(worktree_root, *, target_ref, has_active_writer=False, veri
         has_active_writer=has_active_writer,
         verified=verified,
     )
+    if check['safe'] and delete_branch and check['branch'] and not check['branch_cleanup_command']:
+        check['safe'] = False
+        check['retain_reasons'].append('no remaining checkout can safely delete the branch with git branch -d')
     if not check['safe']:
         return {
             'cleaned': False,
@@ -761,6 +816,7 @@ def _converge_result(
     target_branch,
     harvest=None,
     merge_commit=None,
+    changed_files=None,
     integrated=False,
     verified=False,
     cleaned=False,
@@ -785,6 +841,7 @@ def _converge_result(
         'branch': wt_branch,
         'target_branch': target_branch,
         'harvest': harvest,
+        'changed_files': changed_files if changed_files is not None else [],
         'merge_commit': merge_commit,
         'integrated': integrated,
         'verified': verified,
@@ -864,7 +921,7 @@ def converge_worktree_to_target(
     allowed_prefixes = _normalize_allowed_paths(allowed_paths)
     if base_commit is not None:
         _validate_ref_arg(base_commit, 'base_commit')
-        _run_git(wt_path, 'rev-parse', '--verify', f'{base_commit}^{{commit}}')
+        base_commit = _run_git(wt_path, 'rev-parse', '--verify', f'{base_commit}^{{commit}}').stdout.strip()
 
     if has_active_writer:
         return _converge_result(
@@ -904,6 +961,13 @@ def converge_worktree_to_target(
         base_commit=base_commit,
     )
     wt_head = harvest_res['head_commit']
+    changed_files = None
+    if base_commit is not None:
+        diff = _run_git(wt_path, 'diff', '--name-only', '-z', '--no-renames', base_commit, wt_head, '--')
+        changed_files = [path for path in diff.stdout.split('\0') if path]
+    delivery = dict(harvest=harvest_res, changed_files=changed_files)
+    if changed_files:
+        _check_allowed_paths(changed_files, allowed_prefixes)
     target_head = _run_git(target_path, 'rev-parse', 'HEAD').stdout.strip()
     anc = _run_git(target_path, 'merge-base', '--is-ancestor', wt_head, target_head, check=False)
     already_integrated = anc.returncode == 0
@@ -935,7 +999,7 @@ def converge_worktree_to_target(
                 target_path=target_path,
                 wt_branch=wt_branch,
                 target_branch=target_current_branch,
-                harvest=harvest_res,
+                **delivery,
                 staged_files=staged_files,
                 escalation_required=True,
                 recommendation=f'Commit or unstage user changes in {target_path}, then re-run converge for {wt_branch}.',
@@ -959,7 +1023,7 @@ def converge_worktree_to_target(
                 target_path=target_path,
                 wt_branch=wt_branch,
                 target_branch=target_current_branch,
-                harvest=harvest_res,
+                **delivery,
                 overlapping_target_files=overlaps,
                 escalation_required=True,
                 recommendation=f'Review overlapping local edits in {target_path} ({", ".join(overlaps)}) before merging {wt_branch}.',
@@ -971,9 +1035,10 @@ def converge_worktree_to_target(
             *ident,
             'merge',
             '--no-ff',
+            '--no-overwrite-ignore',
             '-m',
             f'merge({wt_branch}): converge worktree deliverables',
-            wt_branch,
+            wt_head,
             check=False,
         )
         if merge_res.returncode != 0:
@@ -991,7 +1056,7 @@ def converge_worktree_to_target(
                     target_path=target_path,
                     wt_branch=wt_branch,
                     target_branch=target_current_branch,
-                    harvest=harvest_res,
+                    **delivery,
                     merge_in_progress=True,
                     conflicted_files=conflicts,
                     escalation_required=True,
@@ -1010,7 +1075,7 @@ def converge_worktree_to_target(
                 target_path=target_path,
                 wt_branch=wt_branch,
                 target_branch=target_current_branch,
-                harvest=harvest_res,
+                **delivery,
                 escalation_required=True,
                 recommendation=f'Inspect git merge failure in {target_path}; worktree {wt_path} retained.',
             )
@@ -1031,7 +1096,7 @@ def converge_worktree_to_target(
                 target_path=target_path,
                 wt_branch=wt_branch,
                 target_branch=target_current_branch,
-                harvest=harvest_res,
+                **delivery,
                 merge_commit=merge_commit,
                 integrated=True,
                 verified=False,
@@ -1052,7 +1117,7 @@ def converge_worktree_to_target(
                 target_path=target_path,
                 wt_branch=wt_branch,
                 target_branch=target_current_branch,
-                harvest=harvest_res,
+                **delivery,
                 merge_commit=merge_commit,
                 integrated=True,
                 verified=False,
@@ -1069,7 +1134,7 @@ def converge_worktree_to_target(
             target_path=target_path,
             wt_branch=wt_branch,
             target_branch=target_current_branch,
-            harvest=harvest_res,
+            **delivery,
             merge_commit=merge_commit,
             integrated=True,
             verified=True,
@@ -1079,7 +1144,7 @@ def converge_worktree_to_target(
 
     clean_res = cleanup_worktree(
         wt_path,
-        target_ref=target_current_branch,
+        target_ref=f'refs/heads/{target_current_branch}',
         has_active_writer=False,
         verified=True,
         delete_branch=delete_branch,
@@ -1094,7 +1159,7 @@ def converge_worktree_to_target(
             target_path=target_path,
             wt_branch=wt_branch,
             target_branch=target_current_branch,
-            harvest=harvest_res,
+            **delivery,
             merge_commit=merge_commit,
             integrated=True,
             verified=True,
@@ -1114,7 +1179,7 @@ def converge_worktree_to_target(
         target_path=target_path,
         wt_branch=wt_branch,
         target_branch=target_current_branch,
-        harvest=harvest_res,
+        **delivery,
         merge_commit=merge_commit,
         integrated=True,
         verified=True,
