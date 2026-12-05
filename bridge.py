@@ -7,6 +7,7 @@ import os
 import posixpath
 import re
 import sqlite3
+import time
 import uuid
 from pathlib import Path
 from contextlib import closing, contextmanager
@@ -211,6 +212,9 @@ UNDELIVERED_PERMISSION_STATES = frozenset({'pending', 'decided', 'send_started'}
 # continued, handed to another controller, or reported as a clean exit.
 
 
+BUSY_TIMEOUT_MS = 15000
+
+
 class Store:
     read_only = False
 
@@ -219,8 +223,11 @@ class Store:
         self.read_only = bool(read_only)
         if self.read_only:
             return
+        is_new = (not self.path.exists()) or self.path.stat().st_size == 0
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with self.connect() as db:
+            if is_new:
+                db.execute('PRAGMA journal_mode=WAL')
             db.execute('CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, owner TEXT, data TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS events (task TEXT, token TEXT, data TEXT, PRIMARY KEY(task,token))')
         os.chmod(self.path, 0o600)
@@ -228,8 +235,9 @@ class Store:
     @contextmanager
     def ro_connect(self):
         with closing(sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro',
-                                     uri=True, timeout=15)) as db:
+                                     uri=True, timeout=BUSY_TIMEOUT_MS / 1000)) as db:
             db.row_factory = sqlite3.Row
+            db.execute(f'PRAGMA busy_timeout={int(BUSY_TIMEOUT_MS)}')
             db.execute('PRAGMA query_only=ON')
             yield db
 
@@ -239,9 +247,10 @@ class Store:
             with self.ro_connect() as db:
                 yield db
             return
-        db = sqlite3.connect(self.path, timeout=15)
-        db.row_factory = sqlite3.Row
+        db = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000)
         try:
+            db.row_factory = sqlite3.Row
+            db.execute(f'PRAGMA busy_timeout={int(BUSY_TIMEOUT_MS)}')
             with db:
                 yield db
         finally:
@@ -469,6 +478,7 @@ class Store:
                         metadata['question_note'] = 'Question label reused with different or unverified body; answer each token separately.'
             # Dedupe happens before mutating task state.
             event = dict(token=token, kind=kind, text=text[:8000], **metadata)
+            event.setdefault('ts', time.time())
             inserted = db.execute('INSERT OR IGNORE INTO events VALUES (?,?,?)', (task_id, token, json.dumps(event)))
             if not inserted.rowcount:
                 return False
@@ -1295,7 +1305,8 @@ class Store:
             task['resource_state'] = 'released'
         event = dict(token=str(turn)+':settled', kind=state,
                      text=(text if text is not None else note or 'Prompt exited '+str(rc))[:8000],
-                     turn=turn, question_ids=task.get('questions', []), answer_tail=answer_tail)
+                     turn=turn, question_ids=task.get('questions', []), answer_tail=answer_tail,
+                     ts=time.time())
         try:
             from .recovery import recovery_card
         except ImportError:

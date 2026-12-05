@@ -16,11 +16,17 @@ import sqlite3
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from contextlib import closing
 from pathlib import Path
+
+try:
+    from .events import EDIT_TOOL_KINDS, TOOL_KINDS, parse_tool_event
+except ImportError:
+    from events import EDIT_TOOL_KINDS, TOOL_KINDS, parse_tool_event
 
 DEFAULT_DB = Path.home() / ".hermes/plugin-data/call-cli/tasks.sqlite3"
 LIVE = {"queued", "running", "waiting_reply"}
+BUSY_TIMEOUT_MS = 15000
 
 
 def files_written(cwd, window):
@@ -48,6 +54,127 @@ def elapsed(data):
         return None
 
 
+def _is_numeric_ts(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _effective_kind(kind, name):
+    if kind:
+        return kind
+    if name in TOOL_KINDS:
+        return name
+    return ""
+
+
+def _record_label(rec):
+    return rec["name"] or rec["kind"] or ("call" if rec["tool_id"] else "")
+
+
+def summarize_events(events, *, window=900, now=None):
+    """Summarize task events while coalescing tool calls and isolating window progress."""
+    now = time.time() if now is None else now
+    cutoff = now - window
+    kinds = Counter()
+    tools = Counter()
+    tool_calls = {}
+    unkeyed_tools = []
+    window_stages = 0
+
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        kind = ev.get("kind", "?")
+        ts = ev.get("ts")
+        in_window = (ts >= cutoff) if _is_numeric_ts(ts) else True
+
+        if kind == "stage":
+            if ev.get("quiet_notice") is True:
+                continue
+            kinds["stage"] += 1
+            if in_window:
+                window_stages += 1
+            continue
+
+        if kind != "tool":
+            kinds[kind] += 1
+            continue
+
+        parsed = parse_tool_event(ev.get("text", ""))
+        tool_id = parsed["tool_id"]
+        if not tool_id:
+            if not parsed["label"]:
+                continue
+            unkeyed_tools.append({
+                "tool_id": "",
+                "name": parsed["name"],
+                "kind": parsed["kind"],
+                "status": parsed["status"],
+                "in_window": in_window,
+            })
+            continue
+
+        rec = tool_calls.get(tool_id)
+        if rec is None:
+            tool_calls[tool_id] = {
+                "tool_id": tool_id,
+                "name": parsed["name"],
+                "kind": parsed["kind"],
+                "status": parsed["status"],
+                "in_window": in_window,
+            }
+        else:
+            if parsed["name"]:
+                rec["name"] = parsed["name"]
+            if parsed["kind"]:
+                rec["kind"] = parsed["kind"]
+            if parsed["status"]:
+                rec["status"] = parsed["status"]
+            rec["in_window"] = rec["in_window"] or in_window
+
+    all_tools = list(tool_calls.values()) + unkeyed_tools
+    if all_tools:
+        kinds["tool"] = len(all_tools)
+
+    window_tool_events = 0
+    window_edit_tools = 0
+    for rec in all_tools:
+        label = _record_label(rec)
+        if label:
+            tools[label] += 1
+        if rec["in_window"]:
+            window_tool_events += 1
+            effective_kind = _effective_kind(rec["kind"], rec["name"])
+            if effective_kind in EDIT_TOOL_KINDS and rec["status"] != "failed":
+                window_edit_tools += 1
+
+    return {
+        "kinds": kinds,
+        "tools": tools,
+        "window_tool_events": window_tool_events,
+        "window_edit_tools": window_edit_tools,
+        "window_stages": window_stages,
+    }
+
+
+def should_warn_churn(task, summary, files_written_count, *, tool_threshold=20):
+    """Warn only for active write-enabled tasks churning on reads without progress."""
+    return (
+        task.get("state") == "running"
+        and task.get("write") is not False
+        and files_written_count == 0
+        and summary.get("window_edit_tools", 0) == 0
+        and summary.get("window_stages", 0) == 0
+        and summary.get("window_tool_events", 0) > tool_threshold
+    )
+
+
+def _format_events_kinds(kinds):
+    top = kinds.most_common(3)
+    if kinds.get("stage", 0) > 0 and all(k != "stage" for k, _ in top):
+        top.append(("stage", kinds["stage"]))
+    return ",".join(f"{k}:{v}" for k, v in top) or "-"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=str(DEFAULT_DB))
@@ -55,35 +182,36 @@ def main():
     ap.add_argument("--window", type=int, default=900)
     a = ap.parse_args()
 
-    con = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
-    rows = con.execute("SELECT id, data FROM tasks ORDER BY rowid DESC").fetchall()
-    tasks = []
-    for tid, raw in rows:
-        d = json.loads(raw)
-        if d.get("state") in LIVE or (a.recent and len(tasks) < a.recent):
-            tasks.append((tid, d))
-
+    now = time.time()
+    db_uri = Path(a.db).resolve().as_uri() + "?mode=ro"
     todo = []
-    for tid, d in tasks:
-        ev = [json.loads(r[0]).get("kind", "?") for r in
-              con.execute("SELECT data FROM events WHERE task=?", (tid,))]
-        texts = [json.loads(r[0]).get("text", "") for r in
-                 con.execute("SELECT data FROM events WHERE task=? AND data LIKE '%completed%'", (tid,))]
-        tools = Counter(t.split()[1] for t in texts if t.startswith("call_") and len(t.split()) > 2)
-        cwd = d.get("reservation", {}).get("cwd") or d.get("cwd")
-        todo.append((tid, d, ev, tools, cwd))
+    with closing(sqlite3.connect(db_uri, uri=True, timeout=BUSY_TIMEOUT_MS / 1000)) as con:
+        con.execute(f"PRAGMA busy_timeout={int(BUSY_TIMEOUT_MS)}")
+        con.execute("PRAGMA query_only=ON")
+        rows = con.execute("SELECT id, data FROM tasks ORDER BY rowid DESC").fetchall()
+        tasks = []
+        for tid, raw in rows:
+            d = json.loads(raw)
+            if d.get("state") in LIVE or (a.recent and len(tasks) < a.recent):
+                tasks.append((tid, d))
+
+        for tid, d in tasks:
+            events = [json.loads(r[0]) for r in
+                      con.execute("SELECT data FROM events WHERE task=? ORDER BY rowid", (tid,))]
+            summary = summarize_events(events, window=a.window, now=now)
+            cwd = d.get("reservation", {}).get("cwd") or d.get("cwd")
+            todo.append((tid, d, summary, cwd))
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        written = list(pool.map(lambda x: files_written(x[4], a.window), todo))
+        written = list(pool.map(lambda x: files_written(x[3], a.window), todo))
 
-    for (tid, d, ev, tools, cwd), n in zip(todo, written):
+    for (tid, d, summary, cwd), n in zip(todo, written):
         secs = elapsed(d)
         age = f"{secs / 60:.0f}m" if secs is not None else "?"
-        kinds = Counter(ev)
-        top = ",".join(f"{k}:{v}" for k, v in kinds.most_common(3)) or "-"
-        tl = ",".join(f"{k}:{v}" for k, v in tools.most_common(3)) or "-"
+        top = _format_events_kinds(summary["kinds"])
+        tl = ",".join(f"{k}:{v}" for k, v in summary["tools"].most_common(3)) or "-"
         flag = ""
-        if d.get("state") == "running" and n == 0 and kinds.get("tool", 0) > 20:
+        if should_warn_churn(d, summary, n):
             flag = "  <-- tool churn, nothing written: steer or cancel"
         print(f"{tid} {d.get('state'):<13} {age:>5} events[{top}] tools[{tl}] "
               f"files_written_{a.window // 60}m={n}\n    cwd={cwd}{flag}")

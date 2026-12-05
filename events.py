@@ -47,6 +47,34 @@ TOOL_KINDS = frozenset({
 def safe_tool_kind(value):
     return value if isinstance(value, str) and value in TOOL_KINDS else ''
 
+
+EDIT_TOOL_KINDS = frozenset({'edit', 'delete', 'move'})
+_TOOL_ID_PREFIXES = ('call_', 'tooluse_', 'toolu_', 'fc_', 'ctc_')
+
+
+def parse_tool_event(text):
+    """Parse a normalized tool event string into tool_id, name, kind, status, and label."""
+    if not isinstance(text, str):
+        return {'tool_id': '', 'name': '', 'kind': '', 'status': '', 'label': ''}
+    tokens = text.split()
+    status = tokens.pop() if tokens and tokens[-1] in TOOL_STATUSES else ''
+    kind = tokens.pop() if tokens and tokens[-1] in TOOL_KINDS else ''
+    tool_id = ''
+    name = ''
+    if len(tokens) == 1:
+        if tokens[0].startswith(_TOOL_ID_PREFIXES):
+            tool_id = tokens[0]
+        else:
+            name = safe_tool_name(tokens[0])
+    elif len(tokens) >= 2:
+        if tokens[0].startswith(_TOOL_ID_PREFIXES) or safe_tool_id(tokens[0]):
+            tool_id = tokens[0]
+            name = safe_tool_name(tokens[1])
+        else:
+            name = safe_tool_name(tokens[-1])
+    label = name or kind or ('call' if tool_id else '')
+    return {'tool_id': tool_id, 'name': name, 'kind': kind, 'status': status, 'label': label}
+
 class IncompleteQuestion(str):
     """Bounded public prefix whose full body was not retained."""
     identity_complete = False
