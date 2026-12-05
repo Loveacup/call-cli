@@ -78,53 +78,10 @@ def summarize_events(events, *, window=900, now=None):
     tools = Counter()
     tool_calls = {}
     unkeyed_tools = []
-    open_unkeyed = []
-    batch_completed = 0
-    batch_fail_events = []  # list of (ts, in_window) for bare 'failed' events
-    batch_start_ts = None
+    open_unkeyed_stack = []
     window_unattributed_failures = 0
     unattributed_ts_points = []
     window_stages = 0
-
-    def flush_unkeyed_batch():
-        nonlocal open_unkeyed, batch_completed, batch_fail_events, batch_start_ts, window_unattributed_failures
-        if not open_unkeyed:
-            batch_completed = 0
-            batch_fail_events = []
-            batch_start_ts = None
-            return
-        total = len(open_unkeyed)
-        n_fail = len(batch_fail_events)
-        if n_fail == 0:
-            if batch_completed >= total:
-                for item in open_unkeyed:
-                    item["status"] = "completed"
-        elif n_fail >= total and batch_completed == 0:
-            for item in open_unkeyed:
-                item["status"] = "failed"
-        else:
-            signatures = {(_effective_kind(item["kind"], item["name"]), item["in_window"]) for item in open_unkeyed}
-            if len(signatures) == 1:
-                fail_n = min(n_fail, total)
-                for item in open_unkeyed[:fail_n]:
-                    item["status"] = "failed"
-                for item in open_unkeyed[fail_n:fail_n + batch_completed]:
-                    item["status"] = "completed"
-            else:
-                # Mixed concurrent unkeyed batch with partial failure: do NOT blindly merge.
-                for item in open_unkeyed:
-                    item["status"] = "unsettled"
-                for f_ts, f_in_window in batch_fail_events:
-                    if f_in_window:
-                        window_unattributed_failures += 1
-                        if _is_numeric_ts(f_ts):
-                            unattributed_ts_points.append(f_ts)
-                            if _is_numeric_ts(batch_start_ts):
-                                unattributed_ts_points.append(batch_start_ts)
-        open_unkeyed = []
-        batch_completed = 0
-        batch_fail_events = []
-        batch_start_ts = None
 
     for ev in events:
         if not isinstance(ev, dict):
@@ -151,24 +108,21 @@ def summarize_events(events, *, window=900, now=None):
             if not parsed["label"]:
                 st = parsed["status"]
                 if st == "in_progress":
-                    if len(open_unkeyed) == 1:
-                        open_unkeyed[0]["in_window"] = open_unkeyed[0]["in_window"] or in_window
-                        if open_unkeyed[0]["status"] == "pending":
-                            open_unkeyed[0]["status"] = "in_progress"
+                    if open_unkeyed_stack:
+                        top = open_unkeyed_stack[-1]
+                        top["in_window"] = top["in_window"] or in_window
+                        if top["status"] == "pending":
+                            top["status"] = "in_progress"
                 elif st == "completed":
-                    if open_unkeyed:
-                        if len(open_unkeyed) == 1:
-                            open_unkeyed[0]["in_window"] = open_unkeyed[0]["in_window"] or in_window
-                        batch_completed += 1
-                        if batch_completed + len(batch_fail_events) >= len(open_unkeyed):
-                            flush_unkeyed_batch()
+                    if open_unkeyed_stack:
+                        top = open_unkeyed_stack.pop()
+                        top["in_window"] = top["in_window"] or in_window
+                        top["status"] = "completed"
                 elif st == "failed":
-                    if open_unkeyed:
-                        if len(open_unkeyed) == 1:
-                            open_unkeyed[0]["in_window"] = open_unkeyed[0]["in_window"] or in_window
-                        batch_fail_events.append((ts, in_window))
-                        if batch_completed + len(batch_fail_events) >= len(open_unkeyed):
-                            flush_unkeyed_batch()
+                    if open_unkeyed_stack:
+                        top = open_unkeyed_stack.pop()
+                        top["in_window"] = top["in_window"] or in_window
+                        top["status"] = "failed"
                     else:
                         if in_window:
                             window_unattributed_failures += 1
@@ -184,9 +138,7 @@ def summarize_events(events, *, window=900, now=None):
             }
             unkeyed_tools.append(rec)
             if rec["status"] not in ("completed", "failed"):
-                open_unkeyed.append(rec)
-                if _is_numeric_ts(ts) and (batch_start_ts is None or ts < batch_start_ts):
-                    batch_start_ts = ts
+                open_unkeyed_stack.append(rec)
             continue
 
         rec = tool_calls.get(tool_id)
@@ -207,25 +159,21 @@ def summarize_events(events, *, window=900, now=None):
                 rec["status"] = parsed["status"]
             rec["in_window"] = rec["in_window"] or in_window
 
-    flush_unkeyed_batch()
-
     all_tools = list(tool_calls.values()) + unkeyed_tools
     if all_tools:
         kinds["tool"] = len(all_tools)
 
     window_tool_events = 0
     window_edit_tools = 0
-    window_unsettled_tools = 0
+    window_unsettled_tools = sum(1 for rec in open_unkeyed_stack if rec["in_window"])
     for rec in all_tools:
         label = _record_label(rec)
         if label:
             tools[label] += 1
         if rec["in_window"]:
             window_tool_events += 1
-            if rec["status"] == "unsettled":
-                window_unsettled_tools += 1
             effective_kind = _effective_kind(rec["kind"], rec["name"])
-            if effective_kind in EDIT_TOOL_KINDS and rec["status"] not in ("failed", "unsettled"):
+            if effective_kind in EDIT_TOOL_KINDS and rec["status"] != "failed":
                 window_edit_tools += 1
 
     window_unattributed_failure_span_s = (
