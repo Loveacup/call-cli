@@ -58,6 +58,10 @@ OMP 实验适配复用现有 core／writer 互斥：同 session 首次并发请�
 - **卡住先校准，再决定去留**：`tool churn, nothing written` 说明它在原地读，不是在思考——发一条定向指令（缩小范围、指明先落盘什么、给出验证命令）。校准后仍无变化才取消，取消即 `close` 释锁。干等和直接杀掉都是把协调责任推给时间。
 - **我是 owner**：它的报告是原料不是交付。采纳前复核关键断言（读 `file:line` 或跑它给的命令），对外只讲我的判断与差异。无产出就取消并 `close` 释锁，不留僵尸任务，也不让"派过"代替"做过"。
 - **验收要能判别**：验"顺序"时不要事后读状态——执行端可能已经补写，测试永远绿。要在事件提交处内联检查（例如包一层 `Store.event`，提交返回后立刻读 observation），再拆掉修复确认它变红；否则你证的是最终一致，不是顺序正确。
+- **`accepted` 不是送达**：`dialogue` 返回里 `status=accepted` 只证明进了队列。只有 `returned` 才算执行端收到；`not_sent` 表示从没发出去，传输层崩溃时最常见。汇报"我说了/它改了"之前先读 `commands[<cid>].status`，别让 `accepted` 冒充成功——我自己就栽过这一次。
+- **执行端死了就换人，不重发**：AGY swarm 会在 ACP 传输层静默死掉（`transport I/O error`，实现一行没写）。先 `ps` 确认无残留进程，再 `release_only(abandon=true)` 释锁（业务态记 `unknown`，不宣称停止）；已落盘的 RED 测试是资产，换 OMP 在**同一 worktree** 接着做，比重派整条任务省得多。
+- **同轮只留一条自由插话**：单槽门禁会拒绝同一绑定轮的第二条自由 `dialogue` 并报出在途 `command_id`。要发第二条就用 `target_command_id` 取代或先 `withdraw`；并行"提醒 + 纠偏"是被故意挡住的。
+- **close 时读 `coordination_ledger`**：每条话说没送到、等了多久、之后形态变没变（`delivered`/`claim_latency_s`/`effect` 五类）在结轮与 `close` 时封存。判断自己这轮协调值不值，看这个，不看任务数。
 
 ## 在线协调：消费、判断、接续
 
