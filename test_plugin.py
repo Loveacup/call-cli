@@ -818,6 +818,7 @@ class PluginTests(unittest.TestCase):
         from contextlib import closing
         import shlex
         import sqlite3
+        import subprocess
         import sys
         import types
         from unittest.mock import patch
@@ -831,6 +832,10 @@ class PluginTests(unittest.TestCase):
             work = root / 'work'
             hermes_home.mkdir()
             work.mkdir()
+            subprocess.run(['git', 'init', '-q', str(work)], check=True)
+            subprocess.run(['git', '-C', str(work), '-c', 'user.name=Test User',
+                            '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial',
+                            '--allow-empty'], check=True)
             expected_db = root / 'plugin-data' / 'call-cli' / 'tasks.sqlite3'
             env = {'HERMES_SESSION_ID': 's1', 'HERMES_SESSION_KEY': 'key'}
 
@@ -883,6 +888,7 @@ class PluginTests(unittest.TestCase):
             with patch.dict(sys.modules, modules):
                 mod.register(ctx)
                 props = ctx.registration['schema']['parameters']['properties']
+                self.assertEqual(props['isolate']['type'], 'boolean')
                 self.assertIn('oc/oa/on/4c/4a/4h/4n/g4c/g4a/g4h/g4n', props['model']['description'])
                 handler = ctx.registration['handler']
 
@@ -897,6 +903,8 @@ class PluginTests(unittest.TestCase):
                             'cwd': str(work),
                             'prompt': 'synthetic',
                             'model': shorthand,
+                            'write': shorthand == 'ons',
+                            'isolate': shorthand == 'ons',
                         }))
                         self.assertNotIn('error', res)
                         task = res['task']
@@ -911,6 +919,10 @@ class PluginTests(unittest.TestCase):
                             (expected_model, 'native', 'swarm'),
                         )
                         self.assertNotEqual(snap['model'], shorthand)
+                        if shorthand == 'ons':
+                            isolated = root / f"work-wt-{task['id'][:8]}"
+                            self.assertEqual(snap['cwd'], str(isolated))
+                            self.assertEqual(task['isolation']['worktree'], str(isolated))
 
                 calls_before = len(ctx.calls)
                 rows_before = len(read_db_rows())

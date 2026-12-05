@@ -566,6 +566,7 @@ test('start forwards host_context.session_name safely and validates optional gro
   let registered;
   register({zod:z,registerTool:tool=>{registered=tool;},on:()=>{}});
   assert.ok(fields.includes('group'));
+  assert.ok(fields.includes('isolate'));
   assert.equal(registered.name,'call_cli_omp');
 
   const calls=[];
@@ -581,10 +582,11 @@ test('start forwards host_context.session_name safely and validates optional gro
   assert.ok(!Object.hasOwn(calls.at(-1).args,'host_context'));
 
   f.ctx.sessionManager.getSessionName=()=>'Sprint Board';
-  await f.adapter.execute({action:'start',cwd:'/work',prompt:'grouped',group:'alpha'},f.ctx);
+  await f.adapter.execute({action:'start',cwd:'/work',prompt:'grouped',group:'alpha',write:true,isolate:true},f.ctx);
   assert.deepEqual(calls.at(-1).host,{session_id:'host-a',agent_id:'main'});
   assert.deepEqual(calls.at(-1).host_context,{session_name:'Sprint Board'});
   assert.equal(calls.at(-1).args.group,'alpha');
+  assert.equal(calls.at(-1).args.isolate,true);
 
   await f.adapter.execute({action:'list',group:'alpha'},f.ctx);
   assert.equal(calls.at(-1).args.group,'alpha');

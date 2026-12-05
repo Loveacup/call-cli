@@ -85,7 +85,7 @@ class HostBridge(Collaboration):
         self.binding = self.identity(host)
         bound_origin = self.origin(capability)
         allowed = {
-            'start': {'prompt', 'cwd', 'device', 'agent', 'remote_shell', 'write', 'resource', 'model', 'effort', 'agy_approval', 'agy_swarm', 'agy_worker_model', 'agy_mode', 'skills', 'group'},
+            'start': {'prompt', 'cwd', 'device', 'agent', 'remote_shell', 'write', 'isolate', 'resource', 'model', 'effort', 'agy_approval', 'agy_swarm', 'agy_worker_model', 'agy_mode', 'skills', 'group'},
             'list': {'group'}, 'status': {'task_id'}, 'events': {'task_id', 'after'},
             'wait': {'task_id', 'after', 'timeout'}, 'reply': {'task_id', 'question_id', 'question_ids', 'prompt', 'clear_timeout', 'expected_turn', 'command_id'},
             'dialogue': {'task_id', 'prompt', 'command_id', 'expected_turn', 'question_id', 'question_ids', 'blocker_interaction_seq', 'target_command_id', 'withdraw'},

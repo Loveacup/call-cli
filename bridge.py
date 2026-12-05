@@ -248,12 +248,13 @@ class Store:
             db.close()
 
     def create(self, origin, device, agent, cwd, prompt, write, resource='', device_key=None, skills=None,
-               *, initiating_surface=None, group=None, origin_context=None):
+               *, initiating_surface=None, group=None, origin_context=None, task_id=None):
         group = normalize_group(group)
         surface = initiating_surface or 'unknown'
         context = (origin_context if isinstance(origin_context, dict) else
                    build_origin_context(surface=surface, platform=origin.platform, source=origin.platform))
-        task_id = uuid.uuid4().hex[:16]
+        if task_id is None:
+            task_id = uuid.uuid4().hex[:16]
         data = dict(id=task_id, session='call-'+task_id, origin=dataclasses.asdict(origin),
                     device=device, device_key=device_key or device, agent=agent, cwd=cwd, prompt=prompt, write=write,
                     resource=resource, state='queued', turn=1, process_id='', question_id='', questions=[], answers={},

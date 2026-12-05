@@ -9,7 +9,7 @@ import sys
 from .origin import Origin
 from .bridge import capture_origin, capture_origin_context, SETTLED_STATES, project_public_task
 from .native_continuity import NativeStore as Store
-from .transport import device_identity
+from .collab import create_start_task
 from .backends import BACKENDS, prepare_start
 from .skills import SKILLS_SCHEMA
 from .recovery import FINALIZING_OPERATIONS, diagnostic_projection, lost_runner_settlement_projection, recovery_card, resource_recovery_projection
@@ -32,6 +32,7 @@ SCHEMA={
         'prompt':{'type':'string'},
         'command_id':{'type':'string','description':'Stable intent ID; required for dialogue/intervene and cross-controller or new no-question reply; reuse on retry (including settled pending intervene continuation)'},
         'write':{'type':'boolean','default':False,'description':'Reserve exclusive Call-CLI single-writer lock for authorized file edits/tests'},
+        'isolate':{'type':'boolean','default':False,'description':'Start a local write task in a new sibling Git worktree'},
         'agy_approval':{'type':'string','enum':['skip-permissions','approve-all','approve-reads'],'description':'AGY only: new tasks default to skip-permissions (native CLI permission/sandbox/dir skip); approve-all/approve-reads keep explicit non-skip gates. Independent of Call-CLI business scope and write lock.'},
         'agy_swarm':{'type':'string','enum':['native','off'],'description':'AGY route override for advertised IDs; must match shorthand: bare=off, s/t=native'},
         'agy_mode':{'type':'string','enum':['single','swarm','teamwork','dynamic'],'description':'Explicit execution mode; native modes require their advertised command; under default skip-permissions Dynamic executes /run-workflow natively without redundant script approval prompts (explicit non-skip preserves script approval).'},
@@ -117,15 +118,20 @@ class Coordinator:
                 raise ValueError('start needs agent, absolute cwd and a nonempty prompt')
             if not (Path(cwd).is_absolute() or PureWindowsPath(cwd).is_absolute()):
                 raise ValueError('cwd must be absolute on execution device')
-            if device=='local':cwd=str(Path(cwd).resolve(strict=True))
+            isolate=args.get('isolate',False)
+            if device=='local' and not isolate:cwd=str(Path(cwd).resolve(strict=True))
             from .transport import command
             fields=prepare_start(agent,args.get('model'),args.get('effort'),args.get('agy_approval'),
                                  agy_swarm=args.get('agy_swarm'),agy_worker_model=args.get('agy_worker_model'),agy_mode=args.get('agy_mode'))
             command(device,args.get('remote_shell','posix'),['acpx'])  # Validate host alias before any state change.
             origin_context=capture_origin_context(self.get_env, origin, surface='hermes-native')
-            task=store.create(origin,device,agent,cwd,prompt,args.get('write',False) is True,args.get('resource',''),device_key=device_identity(device),skills=args.get('skills'),initiating_surface='hermes-native',group=args.get('group'),origin_context=origin_context)
+            task,isolation=create_start_task(
+                store,origin,device,agent,cwd,prompt,args.get('write',False) is True,args.get('resource',''),
+                isolate=isolate,skills=args.get('skills'),initiating_surface='hermes-native',
+                group=args.get('group'),origin_context=origin_context,
+            )
             task=store.update(task['id'],shell=args.get('remote_shell','posix'),timeout=None,continuation_version=2,
-                              needs_session=True,acpx_created=False,session_creation_attempted=False,**fields)
+                              needs_session=True,acpx_created=False,session_creation_attempted=False,**fields,**isolation)
             return self.launch(store,task)
         if action=='permission':
             task=store.permission(task['id'],origin,expected_turn=args.get('expected_turn'), command_id=args.get('command_id'),

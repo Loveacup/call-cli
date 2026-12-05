@@ -3,7 +3,7 @@ import {fileURLToPath} from 'node:url';
 
 const actions = new Set(['start', 'list', 'status', 'events', 'reply', 'dialogue', 'permission', 'intervene', 'cancel', 'close', 'settle_lost_runner', 'release_only', 'recovery_status']);
 const readOnlyActions = new Set(['list', 'status', 'events', 'recovery_status']);
-const fields = new Set(['action', 'task_id', 'agent', 'device', 'cwd', 'prompt', 'write', 'resource', 'clear_timeout', 'model', 'effort', 'agy_approval', 'agy_swarm', 'agy_worker_model', 'agy_mode', 'remote_shell', 'skills', 'group', 'question_id', 'question_ids', 'blocker_interaction_seq', 'command_id', 'target_command_id', 'withdraw', 'expected_turn', 'after', 'permission_id', 'script_sha256', 'decision', 'abandon']);
+const fields = new Set(['action', 'task_id', 'agent', 'device', 'cwd', 'prompt', 'write', 'isolate', 'resource', 'clear_timeout', 'model', 'effort', 'agy_approval', 'agy_swarm', 'agy_worker_model', 'agy_mode', 'remote_shell', 'skills', 'group', 'question_id', 'question_ids', 'blocker_interaction_seq', 'command_id', 'target_command_id', 'withdraw', 'expected_turn', 'after', 'permission_id', 'script_sha256', 'decision', 'abandon']);
 const terminal = new Set(['completed', 'cancelled', 'unknown', 'closed']);
 const visible = new Set(['stage', 'question', 'permission', 'diagnostic', 'answer', 'completed', 'waiting_reply', 'cancelled', 'unknown']);
 const routineDiagnosticReasons = new Set(['record_observed', 'submission_attempted', 'acceptance_observed', 'result_observed']);
@@ -252,7 +252,7 @@ export default function register(pi) {
   pi.registerTool({name: 'call_cli_omp', label: 'Call CLI', description: 'Coordinate an exact task from this OMP host session. Host identity is injected, never model supplied. Events return as queued follow-ups; not steer.',
     parameters: z.object({action: z.enum([...actions]), task_id: z.string().optional(), agent: z.enum(['omp', 'codex', 'pi', 'agy', 'kiro']).optional(),
       abandon: z.boolean().optional().describe('release_only only: accept possible active native/detached work and release ownership without stop proof'),
-      device: z.string().optional(), cwd: z.string().optional(), prompt: z.string().optional(), write: z.boolean().optional(), resource: z.string().optional(),
+      device: z.string().optional(), cwd: z.string().optional(), prompt: z.string().optional(), write: z.boolean().optional(), isolate: z.boolean().optional(), resource: z.string().optional(),
       clear_timeout: z.boolean().optional().describe('reply/intervene only: clear an inherited execution limit on the next settled continuation; queued clearing is refused'),
       model: z.string().optional().describe('AGY oc/oa/on/4c/4a/4h/4n/g4c/g4a/g4h/g4n: bare=single, s=Swarm, t=Teamwork; omitted=ocs. Advertised IDs supported; shorthand/mode conflicts reject'), effort: z.string().optional(), agy_approval: z.enum(['skip-permissions', 'approve-all', 'approve-reads']).optional(), remote_shell: z.enum(['posix', 'powershell']).optional(),
       agy_swarm: z.enum(['native', 'off']).optional().describe('AGY route override for advertised IDs; must match shorthand: bare=off, s/t=native'), agy_worker_model: z.string().optional(),

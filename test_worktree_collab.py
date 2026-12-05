@@ -42,7 +42,7 @@ def _init_repo(repo_dir):
 
 
 class StoreWorktreeIntegrationTests(unittest.TestCase):
-    """Empirical proof of unmodified bridge.Store and collab.Collaboration with sibling worktrees."""
+    """Integration tests for sibling worktrees and existing writer locks."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -234,6 +234,57 @@ class StoreWorktreeIntegrationTests(unittest.TestCase):
         relay = collab.start(client_b, prompt='read-only check', cwd=sub_a, agent='codex', write=False)
         self.assertEqual(relay['cwd'], sub_a)
         self.assertFalse(relay['write'])
+
+    def test_isolated_start_uses_sibling_worktree_and_preserves_subdir(self):
+        launched = []
+        app = Collaboration(self.tmp_root / 'collab.sqlite3', launch=launched.append)
+        client = app.connect('codex')['client_id']
+
+        task = app.start(client, prompt='edit app', cwd=str(self.repo_root / 'packages/app'),
+                         write=True, isolate=True)
+
+        suffix = task['id'][:8]
+        worktree = self.tmp_root / f'repo-wt-{suffix}'
+        branch = f'call/{suffix}'
+        self.assertEqual(task['cwd'], str(worktree / 'packages/app'))
+        self.assertEqual(launched[0]['cwd'], task['cwd'])
+        self.assertEqual(task['isolation'], {
+            'repo_root': str(self.repo_root), 'worktree': str(worktree),
+            'branch': branch, 'subdir': 'packages/app',
+        })
+        self.assertEqual(_git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.strip(), branch)
+
+    def test_isolated_writers_coexist_without_disabling_same_worktree_lock(self):
+        app = Collaboration(self.tmp_root / 'collab.sqlite3', launch=lambda task: None)
+        client = app.connect('codex')['client_id']
+        repo = str(self.repo_root)
+
+        first = app.start(client, prompt='first edit', cwd=repo, write=True, isolate=True)
+        second = app.start(client, prompt='second edit', cwd=repo, write=True, isolate=True)
+
+        self.assertNotEqual(first['isolation']['worktree'], second['isolation']['worktree'])
+        with self.assertRaisesRegex(ValueError, f"Workspace is already owned by task {first['id']}"):
+            app.start(client, prompt='conflicting edit', cwd=first['cwd'], write=True)
+        root = app.start(client, prompt='edit original', cwd=repo, write=True)
+        self.assertEqual(root['cwd'], repo)
+        self.assertNotIn('isolation', root)
+
+    def test_isolated_start_rejects_non_git_directory_without_task_row(self):
+        app = Collaboration(self.tmp_root / 'collab.sqlite3', launch=lambda task: None)
+        client = app.connect('codex')['client_id']
+        non_repo = self.tmp_root / 'non-repo'
+        non_repo.mkdir()
+        with self.assertRaisesRegex(ValueError, 'rev-parse'):
+            app.start(client, prompt='edit outside git', cwd=str(non_repo), write=True, isolate=True)
+        self.assertEqual(app.list(client), [])
+
+    def test_isolated_start_rejects_remote_device_without_task_row(self):
+        app = Collaboration(self.tmp_root / 'collab.sqlite3', launch=lambda task: None)
+        client = app.connect('codex')['client_id']
+        with self.assertRaisesRegex(ValueError, 'local'):
+            app.start(client, prompt='edit remotely', cwd=str(self.repo_root),
+                      device='ssh', write=True, isolate=True)
+        self.assertEqual(app.list(client), [])
 
 
 class GitWorktreeHelperTests(unittest.TestCase):
