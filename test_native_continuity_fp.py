@@ -601,78 +601,109 @@ class NativeContinuityFPTests(unittest.TestCase):
             writer.flush()
 
         # (a) Immediate hit
-        owner, _reader, _writer, cleanup = self._make_pipe_owner()
-        try:
-            owner.available_commands = {'swarm'}
-            t0 = time.monotonic()
-            self.assertTrue(owner.ensure_command_advertised('swarm', cold_timeout=1.0, settle_timeout=0.5))
-            self.assertLess(time.monotonic() - t0, 0.1)
-        finally:
-            cleanup()
+        with self.subTest(case='immediate_hit'):
+            owner, _reader, _writer, cleanup = self._make_pipe_owner()
+            try:
+                owner.available_commands = {'swarm'}
+                with self._spy_owner_request(owner) as calls:
+                    self.assertTrue(owner.ensure_command_advertised('swarm', cold_timeout=1.0, settle_timeout=0.5))
+                self.assertEqual(calls, [])
+            finally:
+                cleanup()
 
         # (b) Unreceived timeout -> False, count == 0
-        owner, _reader, _writer, cleanup = self._make_pipe_owner()
-        try:
-            t0 = time.monotonic()
-            self.assertFalse(owner.ensure_command_advertised('swarm', cold_timeout=0.25, settle_timeout=0.1))
-            elapsed = time.monotonic() - t0
-            self.assertGreaterEqual(elapsed, 0.2)
-            self.assertEqual(owner.commands_advertised_count, 0)
-        finally:
-            cleanup()
+        with self.subTest(case='unreceived_timeout'):
+            owner, _reader, _writer, cleanup = self._make_pipe_owner()
+            try:
+                t0 = time.monotonic()
+                self.assertFalse(owner.ensure_command_advertised('swarm', cold_timeout=0.25, settle_timeout=0.1))
+                elapsed = time.monotonic() - t0
+                self.assertGreaterEqual(elapsed, 0.2)
+                self.assertEqual(owner.commands_advertised_count, 0)
+            finally:
+                cleanup()
 
         # (c) Already advertised missing -> skips cold_timeout, bounded by settle_timeout
-        owner, _reader, writer, cleanup = self._make_pipe_owner()
-        try:
-            emit(writer, ['other'])
-            owner.drain_pending()
-            self.assertEqual(owner.commands_advertised_count, 1)
-            t0 = time.monotonic()
-            self.assertFalse(owner.ensure_command_advertised('swarm', cold_timeout=2.0, settle_timeout=0.15))
-            elapsed = time.monotonic() - t0
-            self.assertLess(elapsed, 0.6)
-            self.assertEqual(owner.commands_advertised_count, 1)
-        finally:
-            cleanup()
+        with self.subTest(case='already_advertised_missing'):
+            owner, _reader, writer, cleanup = self._make_pipe_owner()
+            try:
+                emit(writer, ['other'])
+                owner.drain_pending()
+                self.assertEqual(owner.commands_advertised_count, 1)
+                with self._spy_owner_request(owner) as calls:
+                    self.assertFalse(owner.ensure_command_advertised('swarm', cold_timeout=2.0, settle_timeout=0.15))
+                self.assertEqual(len(calls), 1)
+                self.assertIsNone(calls[0]['method'])
+                self.assertEqual(calls[0]['params'], {'command': 'swarm'})
+                self.assertEqual(calls[0]['timeout'], 0.15)
+                self.assertEqual(calls[0]['adv_before'], 1)
+                self.assertEqual(owner.commands_advertised_count, 1)
+            finally:
+                cleanup()
 
         # (d) Delayed arrival during cold wait
-        owner, _reader, writer, cleanup = self._make_pipe_owner()
-        try:
-            timer = threading.Timer(0.12, lambda: emit(writer, ['swarm']))
-            timer.start()
-            self.assertTrue(owner.ensure_command_advertised('swarm', cold_timeout=1.0, settle_timeout=0.2))
-            timer.join(1)
-            self.assertEqual(owner.commands_advertised_count, 1)
-            self.assertIn('swarm', owner.available_commands)
-        finally:
-            cleanup()
+        with self.subTest(case='delayed_cold_arrival'):
+            owner, _reader, writer, cleanup = self._make_pipe_owner()
+            try:
+                timer = threading.Timer(0.12, lambda: emit(writer, ['swarm']))
+                timer.start()
+                self.assertTrue(owner.ensure_command_advertised('swarm', cold_timeout=1.0, settle_timeout=0.2))
+                timer.join(1)
+                self.assertEqual(owner.commands_advertised_count, 1)
+                self.assertIn('swarm', owner.available_commands)
+            finally:
+                cleanup()
 
         # (e) Two-batch split: first batch exits cold wait early, second batch caught in settle wait
-        owner, _reader, writer, cleanup = self._make_pipe_owner()
-        try:
-            t1 = threading.Timer(0.05, lambda: emit(writer, ['other']))
-            t2 = threading.Timer(0.15, lambda: emit(writer, ['other', 'swarm']))
-            t1.start()
-            t2.start()
-            t0 = time.monotonic()
-            self.assertTrue(owner.ensure_command_advertised('swarm', cold_timeout=2.0, settle_timeout=0.5))
-            elapsed = time.monotonic() - t0
-            t1.join(1)
-            t2.join(1)
-            self.assertLess(elapsed, 0.8)
-            self.assertEqual(owner.commands_advertised_count, 2)
-        finally:
-            cleanup()
+        with self.subTest(case='two_batch_split'):
+            owner, _reader, writer, cleanup = self._make_pipe_owner()
+            try:
+                step_poller = _StepFeedSelector(
+                    owner.poller,
+                    [lambda: emit(writer, ['other']), lambda: emit(writer, ['other', 'swarm'])],
+                )
+                owner.poller = step_poller
+                with self._spy_owner_request(owner, step_poller=step_poller) as calls:
+                    self.assertTrue(owner.ensure_command_advertised('swarm', cold_timeout=2.0, settle_timeout=0.5))
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(
+                    calls[0],
+                    {
+                        'method': None,
+                        'params': {'command': 'swarm', 'stop_on_advertise': True, 'initial_advertised_count': 0},
+                        'timeout': 2.0,
+                        'adv_before': 0,
+                        'adv_after': 1,
+                        'select_calls': 1,
+                    },
+                )
+                self.assertEqual(
+                    calls[1],
+                    {
+                        'method': None,
+                        'params': {'command': 'swarm'},
+                        'timeout': 0.5,
+                        'adv_before': 1,
+                        'adv_after': 2,
+                        'select_calls': 1,
+                    },
+                )
+                self.assertEqual(step_poller.select_calls, 2)
+                self.assertEqual(owner.commands_advertised_count, 2)
+                self.assertIn('swarm', owner.available_commands)
+            finally:
+                cleanup()
 
         # (f) Empty list increments commands_advertised_count from 0 -> 1
-        owner, _reader, writer, cleanup = self._make_pipe_owner()
-        try:
-            emit(writer, [])
-            self.assertFalse(owner.ensure_command_advertised('swarm', cold_timeout=2.0, settle_timeout=0.15))
-            self.assertEqual(owner.commands_advertised_count, 1)
-            self.assertEqual(owner.available_commands, set())
-        finally:
-            cleanup()
+        with self.subTest(case='empty_list_counts_as_advertised'):
+            owner, _reader, writer, cleanup = self._make_pipe_owner()
+            try:
+                emit(writer, [])
+                self.assertFalse(owner.ensure_command_advertised('swarm', cold_timeout=2.0, settle_timeout=0.15))
+                self.assertEqual(owner.commands_advertised_count, 1)
+                self.assertEqual(owner.available_commands, set())
+            finally:
+                cleanup()
 
     def test_e2e_delayed_command_advertisement_over_1s_succeeds(self):
         cases = [
@@ -752,17 +783,22 @@ class NativeContinuityFPTests(unittest.TestCase):
 
         # 2) Advertised list missing target -> advertised_missing faster than cold timeout
         for cmd_mode, expected_observed in (('missing_other', 1), ('missing_empty', 0)):
-            with self.subTest(case=cmd_mode), patch.object(agy_native, 'COMMAND_ADVERTISE_COLD_TIMEOUT', 4.0, create=True), \
+            with self.subTest(case=cmd_mode), \
+                 patch.object(agy_native, 'COMMAND_ADVERTISE_COLD_TIMEOUT', 6.0, create=True), \
                  patch.object(agy_native, 'COMMAND_ADVERTISE_SETTLE_TIMEOUT', 0.2, create=True), \
+                 self._spy_native_owner_request() as req_calls, \
                  self.fixture_workspace(
                      env_extra=dict(AGY_SWARM_THIN='normal', AGY_TEST_CMD_MODE=cmd_mode),
                      model='ocs',
                  ) as (root, c, client, task, thread):
-                t0 = time.monotonic()
                 thread.join(5)
-                elapsed = time.monotonic() - t0
                 self.assertFalse(thread.is_alive())
-                self.assertLess(elapsed, 2.0)
+                self.assertIn('session/new', [e['method'] for e in req_calls])
+                cap_calls = [e for e in req_calls if e['method'] is None and e['params'] is not None]
+                self.assertEqual(len(cap_calls), 1)
+                self.assertEqual(cap_calls[0]['params'], {'command': 'swarm'})
+                self.assertEqual(cap_calls[0]['timeout'], 0.2)
+                self.assertEqual(cap_calls[0]['adv_before'], 1)
                 st = c.status(client, task['id'])
                 self.assertEqual(st['state'], 'unknown')
                 self.assertIn('not advertised', st.get('settlement_note', ''))
@@ -776,18 +812,22 @@ class NativeContinuityFPTests(unittest.TestCase):
 
         # 3) Reused non-resumed session: cache used when no live update, overwritten by live empty update
         sid = '11111111-1111-4111-8111-111111111111'
-        with self.subTest(case='reused_cache_hit'), patch.object(agy_native, 'COMMAND_ADVERTISE_COLD_TIMEOUT', 4.0, create=True), \
+        with self.subTest(case='reused_cache_hit'), \
+             patch.object(agy_native, 'COMMAND_ADVERTISE_COLD_TIMEOUT', 6.0, create=True), \
+             self._spy_native_owner_request() as req_calls, \
              self.fixture_workspace(
                  env_extra=dict(AGY_SWARM_THIN='no-command'),
                  model='ocs',
                  native_session_id=sid,
                  native_capabilities=dict(session_id=sid, advertised_commands=['swarm']),
              ) as (root, c, client, task, thread):
-            t0 = time.monotonic()
             thread.join(5)
-            elapsed = time.monotonic() - t0
             self.assertFalse(thread.is_alive())
-            self.assertLess(elapsed, 2.0)
+            methods = [e['method'] for e in req_calls]
+            self.assertIn('session/load', methods)
+            self.assertIn('session/prompt', methods)
+            cap_calls = [e for e in req_calls if e['method'] is None and e['params'] is not None]
+            self.assertEqual(cap_calls, [])
             st = c.status(client, task['id'])
             self.assertEqual(st['state'], 'completed', st.get('settlement_note'))
             self.assertEqual(sum(r.get('method') == 'session/prompt' for r in self._requests(root)), 1)
@@ -810,6 +850,83 @@ class NativeContinuityFPTests(unittest.TestCase):
             self.assertGreaterEqual(obs.get('commands_advertised_count', 0), 1)
             self.assertEqual(obs.get('observed_commands_count'), 0)
             self.assertFalse(any(r.get('method') == 'session/prompt' for r in self._requests(root)))
+
+    @contextlib.contextmanager
+    def _spy_owner_request(self, owner, *, step_poller=None):
+        """Record bound owner.request() calls and counts without altering behavior."""
+        orig = owner.request
+        calls = []
+
+        def wrapped(*args, **kwargs):
+            method = args[0] if args else kwargs.get('method')
+            raw_params = args[1] if len(args) > 1 else kwargs.get('params')
+            params = dict(raw_params) if isinstance(raw_params, dict) else raw_params
+            adv_before = getattr(owner, 'commands_advertised_count', 0)
+            select_before = step_poller.select_calls if step_poller is not None else None
+            try:
+                return orig(*args, **kwargs)
+            finally:
+                entry = {
+                    'method': method,
+                    'params': params,
+                    'timeout': kwargs.get('timeout'),
+                    'adv_before': adv_before,
+                    'adv_after': getattr(owner, 'commands_advertised_count', 0),
+                }
+                if step_poller is not None:
+                    entry['select_calls'] = step_poller.select_calls - select_before
+                calls.append(entry)
+
+        with patch.object(owner, 'request', side_effect=wrapped):
+            yield calls
+
+    @contextlib.contextmanager
+    def _spy_native_owner_request(self):
+        """Record class-level NativeOwner.request() calls across background threads."""
+        orig_request = NativeOwner.request
+        calls = []
+        lock = threading.Lock()
+
+        def spied_request(owner_self, method, params, *args, **kwargs):
+            copied_params = dict(params) if isinstance(params, dict) else params
+            adv_before = getattr(owner_self, 'commands_advertised_count', 0)
+            try:
+                return orig_request(owner_self, method, params, *args, **kwargs)
+            finally:
+                with lock:
+                    calls.append({
+                        'method': method,
+                        'params': copied_params,
+                        'timeout': kwargs.get('timeout'),
+                        'adv_before': adv_before,
+                        'adv_after': getattr(owner_self, 'commands_advertised_count', 0),
+                    })
+
+        with patch.object(NativeOwner, 'request', spied_request):
+            yield calls
+
+
+class _StepFeedSelector:
+    """Deterministic selector feeding scripted pipe updates on each select() call."""
+
+    def __init__(self, real_poller, steps):
+        self._real = real_poller
+        self._steps = list(steps)
+        self.select_calls = 0
+
+    def select(self, timeout=None):
+        self.select_calls += 1
+        idx = self.select_calls - 1
+        if idx < len(self._steps):
+            self._steps[idx]()
+            ready = self._real.select(timeout=1.0)
+            if not ready:
+                raise AssertionError(f'Step {idx} did not make pipe readable')
+            return ready
+        return self._real.select(timeout)
+
+    def close(self):
+        self._real.close()
 
 
 if __name__ == '__main__':
