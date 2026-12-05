@@ -741,19 +741,29 @@ class StoreTests(unittest.TestCase):
         self.store.update(task['id'], state='running', agy_swarm='native', launch_id='launch', runner_pid=123)
         self.store.native_input_open(task['id'], 1, 'launch', 1)
         self.store.dialogue(task['id'], self.a, 'draft 1', expected_turn=1, command_id='d1')
-        self.store.dialogue(task['id'], self.a, 'independent 2', expected_turn=1, command_id='d_other')
+        # Single free-form slot: a second unbound interjection in the same bound round is refused
+        # (the old blind queue is what produced 14.5% unsent dialogues); supersede or withdraw instead.
+        with self.assertRaises(ValueError) as blocked:
+            self.store.dialogue(task['id'], self.a, 'independent 2', expected_turn=1, command_id='d_other')
+        self.assertIn('d1', str(blocked.exception))
 
         withdrawn = self.store.dialogue(task['id'], self.a, expected_turn=1, command_id='w1',
                                         target_command_id='d1', withdraw=True)
         self.assertEqual(withdrawn['commands']['d1']['status'], 'withdrawn')
-        self.assertEqual(withdrawn['commands']['d_other']['status'], 'accepted')
+        # Withdrawal frees the slot, so the next free-form interjection is accepted
+        queued = self.store.dialogue(task['id'], self.a, 'independent 2', expected_turn=1, command_id='d_other')
+        self.assertEqual(queued['commands']['d1']['status'], 'withdrawn')
+        self.assertEqual(queued['commands']['d_other']['status'], 'accepted')
         # Idempotent retry of withdraw and no resurrection of d1
-        self.assertEqual(self.store.dialogue(task['id'], self.a, expected_turn=1, command_id='w1',
-                                             target_command_id='d1', withdraw=True), withdrawn)
+        retried = self.store.dialogue(task['id'], self.a, expected_turn=1, command_id='w1',
+                                      target_command_id='d1', withdraw=True)
+        self.assertEqual(retried['commands']['d1']['status'], 'withdrawn')
+        self.assertEqual(retried['commands']['d_other']['status'], 'accepted')
         with self.assertRaises(ValueError):
             self.store.dialogue(task['id'], self.a, expected_turn=1, command_id='w1',
                                 target_command_id='d_other', withdraw=True)
-        self.assertEqual(self.store.dialogue(task['id'], self.a, 'draft 1', expected_turn=1, command_id='d1'), withdrawn)
+        self.assertEqual(self.store.dialogue(task['id'], self.a, 'draft 1', expected_turn=1,
+                                             command_id='d1')['commands']['d1']['status'], 'withdrawn')
         self.assertEqual(self.store.get(task['id'])['commands']['d1']['status'], 'withdrawn')
 
         # Supersede d_other with d2; d_other becomes superseded, d2 accepted

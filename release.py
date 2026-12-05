@@ -12,6 +12,7 @@ import time
 
 try:
     from .bridge import Store, UNDELIVERED_PERMISSION_STATES
+    from .ledger import refresh_coordination_ledger
     from .release_fence import ReleaseFence, canonical
     from .origin import Origin
     from .turn_fence import TurnFence
@@ -19,6 +20,7 @@ try:
     from .recovery import FINALIZING_OPERATIONS, _is_settled_missing_final, _runner_inactive, inspect_runner_liveness, recovery_card
 except ImportError:
     from bridge import Store, UNDELIVERED_PERMISSION_STATES
+    from ledger import refresh_coordination_ledger
     from release_fence import ReleaseFence, canonical
     from origin import Origin
     from turn_fence import TurnFence
@@ -173,13 +175,14 @@ class Release:
                            epoch=1, state='unknown', phase='admitted', admitted_at=self.clock())
             receipt['attempts'] = [dict(number=1, operation='close', stage='close',
                 reason_code='in_progress', started_at=self.clock())]
-            task.update(state='unknown', release_epoch=1)
             for command in task.get('commands', {}).values():
                 if command.get('status') in {'pending', 'queued', 'target_started'}:
                     command.update(status='release-revoked', reason='operator release-only')
             entry = task.get('intervention', {})
             if entry.get('status') in {'pending', 'queued', 'target_started'}:
                 entry.update(status='release-revoked', reason='operator release-only')
+            refresh_coordination_ledger(db, task)
+            task.update(state='unknown', release_epoch=1)
             db.execute('INSERT INTO release_fences(task,epoch,data,receipt) VALUES (?,1,?,?)',
                        (task['id'], json.dumps(task), canonical(receipt)))
             self._publish(db, task, receipt)
@@ -274,6 +277,8 @@ class Release:
                 receipt.update(state='released', reconciliation=proof, reconciled_at=self.clock())
                 if task.get('resource_state') == 'superseded':
                     task.pop('resource_state', None)
+                if 'coordination_ledger' not in task:
+                    refresh_coordination_ledger(db, task)
                 task['state'] = 'closed'
             self._publish(db, task, receipt)
         return receipt
@@ -569,6 +574,7 @@ def close_task(store, origin, task_id, expected_turn=None, backend=None):
                 external_close_attempted=False,
                 arbitraryDetachedDescendantsProven=False,
             )
+            refresh_coordination_ledger(db, current, seal=True)
             current.update(state='closed', prompt='', release_epoch=1)
             Release.install(db)
             db.execute('INSERT INTO release_fences VALUES (?,?,?,?)',
@@ -630,6 +636,7 @@ def close_task(store, origin, task_id, expected_turn=None, backend=None):
                 store._save(db, current)
                 return dict(state='unknown', phase='hold', stage='native-proof',
                             reason_code='native_workers_unproven', external_close_attempted=False)
+            refresh_coordination_ledger(db, current, seal=True)
             current.update(state='closed', prompt='', release_epoch=1)
             Release.install(db)
             db.execute('INSERT INTO release_fences VALUES (?,?,?,?)',
@@ -645,6 +652,7 @@ def close_task(store, origin, task_id, expected_turn=None, backend=None):
             current = store._owned(db, task_id, origin)
             if current != task:
                 raise ValueError('Close snapshot changed')
+            refresh_coordination_ledger(db, current, seal=True)
             current.update(state='closed', prompt='', release_epoch=1)
             Release.install(db)
             receipt = dict(state='released',phase='verified',operation='close',task=task_id,
@@ -801,12 +809,13 @@ def recover_native(store, origin, task_id, expected_turn, operation, backend=Non
             business_state = current['state']
             if business_state in {'completed', 'cancelled'} and store._has_conflicting_writer(db, current):
                 current['resource_state'] = 'superseded'
-            current.update(state='unknown', release_epoch=1)
             for entry in current.get('commands', {}).values():
                 if entry.get('status') in {'pending','queued','target_started'}:
                     entry['status'] = 'release-revoked'
             if current.get('intervention', {}).get('status') in {'pending','queued','target_started'}:
                 current['intervention']['status'] = 'release-revoked'
+            refresh_coordination_ledger(db, current, seal=True)
+            current.update(state='unknown', release_epoch=1)
             receipt = dict(operation='native-recovery',target=policy,epoch=1,state='unknown',business_state=business_state,
                            phase='hold',attempts=[],admission='trusted-native-origin',binding_source='record-resolved',
                            arbitraryDetachedDescendantsProven=False)
