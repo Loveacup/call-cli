@@ -14,9 +14,11 @@ from contextlib import closing, contextmanager
 
 try:
     from .events import QUIET_REVIEW_SECONDS
+    from .ledger import coordination_commands, is_free_form_dialogue, refresh_coordination_ledger
     from .turn_fence import TurnFence
 except ImportError:
     from events import QUIET_REVIEW_SECONDS
+    from ledger import coordination_commands, is_free_form_dialogue, refresh_coordination_ledger
     from turn_fence import TurnFence
 
 try:
@@ -326,17 +328,18 @@ class Store:
             return True
 
     @staticmethod
-    def _target_commands(task, status):
+    def _target_commands(task, status, **details):
         # JSON reloads separate intervention from commands; update both explicitly.
         for command_id, entry in task.get('commands', {}).items():
             if (entry.get('target_turn') == task['turn']
                     and entry.get('status') in {'queued', 'target_started'}):
-                entry['status'] = status
+                transition = dict(status=status, **{status + '_at': time.time()}, **details)
+                entry.update(transition)
                 if task.get('intervention', {}).get('command_id') == command_id:
-                    task['intervention']['status'] = status
+                    task['intervention'].update(transition)
 
     @staticmethod
-    def _save(db, task):
+    def _save(db, task, *, settling=False):
         raw_current = db.execute('SELECT data FROM tasks WHERE id=?', (task['id'],)).fetchone()[0]
         current = json.loads(raw_current)
         if current['state'] == 'closed' or current.get('release_epoch'):
@@ -385,6 +388,13 @@ class Store:
                         'native_input', 'interaction_seq', 'native_interaction_next', 'native_cancel_id',
                         'native_unload_observation', 'native_owner_exit', 'native_cancel_cleanup', 'native_permission'):
                 task.pop(key, None)
+        # Refresh on admission, transitions and settlement, not unrelated task writes.
+        # Untouched legacy records remain unsealed until they transition or close.
+        prior_commands = current.get('commands', {})
+        if settling or (task.get('commands', {}) != prior_commands and any(
+                command != prior_commands.get(cid) and ('accepted_at' in command or cid in prior_commands)
+                for cid, command in coordination_commands(task))):
+            refresh_coordination_ledger(db, task)
         db.execute('UPDATE tasks SET data=? WHERE id=?', (json.dumps(task), task['id']))
 
     def update(self, task_id, **changes):
@@ -629,7 +639,7 @@ class Store:
                 if target.get('status') != 'accepted':
                     raise ValueError('Target dialogue is no longer accepted and cannot be modified')
             if withdraw:
-                target['status'] = 'withdrawn'
+                target.update(status='withdrawn', withdrawn_at=time.time())
                 commands[command_id] = dict(kind='dialogue_withdraw', command_id=command_id, intent=intent,
                     target_command_id=target_command_id, status='returned', **binding)
                 self._save(db, task)
@@ -654,8 +664,15 @@ class Store:
                        and c.get('status') in {'accepted', 'claimed', 'send_started', 'returned'}
                        for c in commands.values()):
                     raise ValueError('Blocker already has an admitted supersede dialogue')
+            if not bound_ids and blocker_interaction_seq is None:
+                for cid, pending in commands.items():
+                    if (cid != target_command_id and pending.get('status') == 'accepted'
+                            and is_free_form_dialogue(pending)
+                            and all(pending.get(k) == v for k, v in binding.items())):
+                        raise ValueError(f'Free-form dialogue slot occupied by {cid}; withdraw or supersede it first')
+            accepted_at = time.time()
             if target is not None:
-                target['status'] = 'superseded'
+                target.update(status='superseded', superseded_at=accepted_at, superseded_by=command_id)
             seq = task.get('native_interaction_next', task.get('interaction_seq', 0))+1
             task['native_interaction_next'] = seq
             if question_ids is not None:
@@ -670,6 +687,7 @@ class Store:
                     status='accepted', interaction_seq=seq, **binding)
             if blocker_interaction_seq is not None:
                 record['blocker_interaction_seq'] = blocker_interaction_seq
+            record['accepted_at'] = accepted_at
             commands[command_id] = record
             self._save(db, task)
         return task
@@ -931,7 +949,7 @@ class Store:
             entry = next((c for c in commands if c['status'] == 'accepted'), None)
             if entry is None:
                 return None
-            entry['status'] = 'claimed'
+            entry.update(status='claimed', claimed_at=time.time())
             task['interaction_seq'] = entry['interaction_seq']
             task.pop('native_result', None)
             self._clear_pending_reason(task)
@@ -948,7 +966,7 @@ class Store:
                     or (status == 'send_started' and task['state'] != 'running')
                     or any(entry.get(k) != v for k,v in self._native_binding(task).items())):
                 raise ValueError('Native dialogue transition is stale')
-            entry['status'] = status
+            entry.update(status=status, **{status + '_at': time.time()})
             if status == 'returned':
                 bound = entry.get('question_ids')
                 if bound is None:
@@ -1127,7 +1145,7 @@ class Store:
             task = self._owned(db, task_id, origin)
             commands = task.setdefault('commands', {})
             if command_id in commands:
-                if (commands[command_id]['prompt'] != prompt or
+                if ('source_turn' not in commands[command_id] or commands[command_id]['prompt'] != prompt or
                         commands[command_id].get('clear_timeout', False) != clear_timeout
                         or commands[command_id].get('expected_turn') != expected_turn):
                     raise ValueError('command_id already used with different parameters')
@@ -1162,14 +1180,15 @@ class Store:
             if legacy_hermes:
                 self._prepare_legacy_hermes_session(db, task)
             if task['state'] == 'queued':
-                self._target_commands(task, 'superseded')
+                self._target_commands(task, 'superseded', superseded_by=command_id)
             entry = dict(command_id=command_id, prompt=prompt, source_turn=task['turn'],
-                         status='pending', clear_timeout=clear_timeout, expected_turn=expected_turn)
+                         status='pending', clear_timeout=clear_timeout, expected_turn=expected_turn,
+                         accepted_at=time.time())
             commands[command_id] = entry
             task['intervention'] = entry
             if task['state'] == 'queued':
                 task['prompt'] = prompt
-                entry.update(status='queued', target_turn=task['turn'])
+                entry.update(status='queued', target_turn=task['turn'], queued_at=time.time())
             elif task['state'] in {'running', 'cancelling'}:
                 # The existing runner owns cancel transport and settlement confirmation.
                 task['state'] = 'cancelling'
@@ -1185,7 +1204,7 @@ class Store:
         task.pop('clear_timeout_pending', None)
         if entry.get('clear_timeout', False):
             task['timeout'] = None
-        entry.update(status='queued', target_turn=task['turn'])
+        entry.update(status='queued', target_turn=task['turn'], queued_at=time.time())
         task['commands'][entry['command_id']] = entry
         self._check_writers(db, task)
 
@@ -1214,7 +1233,7 @@ class Store:
                 raise ValueError('Native owner is settling; inspect final outcome before cancellation')
             entry = task.get('intervention', {})
             if entry.get('status') in {'pending', 'queued'}:
-                entry['status'] = 'withdrawn'
+                entry.update(status='withdrawn', withdrawn_at=time.time())
                 task['commands'][entry['command_id']] = entry
             task.pop('clear_timeout_pending', None)
             if task['state'] in {'cancelled', 'queued'}:
@@ -1248,7 +1267,7 @@ class Store:
                 raise ValueError('Task is not settled for closing')
             entry = task.get('intervention', {})
             if entry.get('status') == 'pending':
-                entry['status'] = 'withdrawn'
+                entry.update(status='withdrawn', withdrawn_at=time.time())
                 task['commands'][entry['command_id']] = entry
             task.pop('native_resume_session_id', None)
             task.pop('clear_timeout_pending', None)
@@ -1306,7 +1325,8 @@ class Store:
         event = dict(token=str(turn)+':settled', kind=state,
                      text=(text if text is not None else note or 'Prompt exited '+str(rc))[:8000],
                      turn=turn, question_ids=task.get('questions', []), answer_tail=answer_tail,
-                     ts=time.time())
+                     ts=time.time(), clean_end_turn=state in {'completed', 'waiting_reply'}
+                     and rc == 0 and stop_reason == 'end_turn')
         try:
             from .recovery import recovery_card
         except ImportError:
@@ -1318,10 +1338,10 @@ class Store:
             event.update(attention_required=True, notification_scope='originating-session',
                          next_action=task['agent'].upper()+' outcome unknown. Do not replay automatically. '+event['recovery']['next_action'],
                          delivery='event-generated; host receipt and consumption unverified')
+        self._save(db, task, settling=True)
         inserted = db.execute('INSERT INTO events VALUES (?,?,?)',(task_id,event['token'],json.dumps(event)))
         event['seq'] = inserted.lastrowid
         event['recovery']['seq'] = inserted.lastrowid
-        self._save(db,task)
         if auto_release:
             ReleaseFence.resources(db, task, source='preprompt-failure', actor=task['controller'])
         return event

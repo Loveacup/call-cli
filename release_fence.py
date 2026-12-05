@@ -15,8 +15,10 @@ import json
 import time
 
 try:
+    from .ledger import refresh_coordination_ledger
     from .turn_fence import TurnFence
 except ImportError:
+    from ledger import refresh_coordination_ledger
     from turn_fence import TurnFence
 
 
@@ -98,6 +100,7 @@ class ReleaseFence:
                 entry['status'] = 'release-revoked'
         if task.get('intervention', {}).get('status') in {'pending', 'queued', 'target_started'}:
             task['intervention']['status'] = 'release-revoked'
+        refresh_coordination_ledger(db, task)
         business_state = task['state']
         if source == 'explicit-abandonment' and business_state == 'unknown':
             task.update(state='closed', prompt='', runner_pid=0)

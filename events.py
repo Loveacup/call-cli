@@ -75,6 +75,21 @@ def parse_tool_event(text):
     label = name or kind or ('call' if tool_id else '')
     return {'tool_id': tool_id, 'name': name, 'kind': kind, 'status': status, 'label': label}
 
+
+def is_progress_stage(event):
+    """A stage can be visible bookkeeping without being evidence of progress."""
+    if event['kind'] != 'stage' or event.get('quiet_notice') or event.get('notice_kind'):
+        return False
+    text = event.get('text', '')
+    if not isinstance(text, str) or not text.strip():
+        return False
+    return not (
+        (text.startswith('Dialogue ') and text.endswith((
+            ' claimed; not yet sent.', ' returned; verify the requested result independently.',
+        ))) or text.startswith('Incomplete question superseded by returned dialogue ')
+    )
+
+
 class IncompleteQuestion(str):
     """Bounded public prefix whose full body was not retained."""
     identity_complete = False

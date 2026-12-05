@@ -20,9 +20,9 @@ from contextlib import closing
 from pathlib import Path
 
 try:
-    from .events import EDIT_TOOL_KINDS, TOOL_KINDS, parse_tool_event
+    from .events import EDIT_TOOL_KINDS, TOOL_KINDS, is_progress_stage, parse_tool_event
 except ImportError:
-    from events import EDIT_TOOL_KINDS, TOOL_KINDS, parse_tool_event
+    from events import EDIT_TOOL_KINDS, TOOL_KINDS, is_progress_stage, parse_tool_event
 
 DEFAULT_DB = Path.home() / ".hermes/plugin-data/call-cli/tasks.sqlite3"
 LIVE = {"queued", "running", "waiting_reply"}
@@ -91,7 +91,7 @@ def summarize_events(events, *, window=900, now=None):
             if ev.get("quiet_notice") is True:
                 continue
             kinds["stage"] += 1
-            if in_window:
+            if in_window and is_progress_stage(ev):
                 window_stages += 1
             continue
 
