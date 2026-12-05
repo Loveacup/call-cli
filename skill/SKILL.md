@@ -96,6 +96,8 @@ Hermes native task 在旋转式 compaction 后仅可沿同一已验证 profile �
 
 **隔离树收口：`converge` 必须带 `verify_cmd`，否则永远不会清理。** `close` 不收获、不合并、不强删，只清「干净且仍在 `base_commit`」或「已并入 `target_branch`」的树，其余给 `retained_with_reason`；`converge` 不带 `verify_cmd` 时一律返回 `integrated_unverified` 并保留树。修复前的旧任务 `isolation` 里没有 `base_commit`，`close` 会拒绝猜，只能先在主仓确认 `is-ancestor` 再手工清。`list`/`status`/`close` 默认 `detail=compact`；要完整结果正文或排障字段时显式传 `detail='full'`。
 
+**两条墙钟断言在全量并发下会偶发抖动**：`test_interruption_continuity` 的 `assertFalse(thread.is_alive())` 和 AGY 的并发 fixture 都可能在整套连跑时超时，单独复跑通过。看到它们红，先单跑复验，不据此判回归；也不要靠调宽超时掩盖。
+
 **部署后要重启 dashboard。** `dashboard/plugin_api.py` 把插件模块缓存在 `sys.modules`，gateway 的 `reload-plugins` 不会重载它，面板上看到的仍是旧代码。`omp-extension.mjs` 不在 `.py` 批量比对范围内，容易漏；每次部署后按文件逐一 `cmp`。
 
 [验证范围](references/verification.md)区分指导场景、合成协议、真实模型、真实发起端消费及原会话投递；局部成功不外推所有 CLI／设备。把授权内剩余工作持续办完，不把一个切片通过说成整体完成；真正缺授权或入口能力时列精确缺口与候选，不扩大实现。
