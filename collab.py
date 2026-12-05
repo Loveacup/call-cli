@@ -176,7 +176,7 @@ def close_isolated_worktree(store, task, receipt):
         return _retained_worktree('task database is busy; retry close to recheck worktree safety')
 
 
-def converge_task(store, origin, task_id, *, expected_turn=None):
+def converge_task(store, origin, task_id, *, expected_turn=None, verify_cmd=None):
     """Explicitly harvest and integrate one settled isolated task into its saved target."""
     if not isinstance(task_id, str) or not task_id.strip():
         raise ValueError('converge requires exact task_id')
@@ -201,6 +201,7 @@ def converge_task(store, origin, task_id, *, expected_turn=None):
         return converge_worktree_to_target(
             worktree, target_dir=repo_root,
             base_commit=isolation['base_commit'], target_branch=isolation['target_branch'],
+            verify_cmd=verify_cmd,
         )
 
 

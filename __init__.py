@@ -47,6 +47,7 @@ SCHEMA={
         'target_command_id':{'type':'string','description':'Optional dialogue-only target command_id to withdraw or supersede while still accepted'},
         'withdraw':{'type':'boolean','description':'Optional dialogue-only flag to withdraw target_command_id without sending a new prompt'},
         'expected_turn':{'type':'integer','description':'Observed turn; required for dialogue, settle_lost_runner, release_only, cross-controller continuation, new no-question reply and native close/reconcile recovery'},
+        'verify_cmd':{'type':'string','description':'Optional shell command run in the integration target after a converge merge; its exit code decides verified. Without it converge reports integrated_unverified and retains the worktree.'},
         'abandon':{'type':'boolean','description':'release_only only: explicitly accept native/detached activity risk and release ownership without stop proof; never business success'},
         'after':{'type':'integer','default':0},
         'detail':{'type':'string','enum':['compact','full'],'description':'list/status/close only. Default compact: result preview (400 characters), truncated flag and native_result_len in characters. Use full for the previous task shape and complete stored result.'},
@@ -212,9 +213,10 @@ class Coordinator:
             current, release_receipt = store.recovery_snapshot(tid, origin)
             return lost_runner_settlement_projection(current, receipt, release_receipt, task_id=tid)
         if action == 'converge':
-            if set(args) - {'action', 'task_id', 'expected_turn'}:
-                raise ValueError('converge accepts only task_id and optional expected_turn')
-            return converge_task(store, origin, args.get('task_id'), expected_turn=args.get('expected_turn'))
+            if set(args) - {'action', 'task_id', 'expected_turn', 'verify_cmd'}:
+                raise ValueError('converge accepts only task_id, expected_turn and verify_cmd')
+            return converge_task(store, origin, args.get('task_id'), expected_turn=args.get('expected_turn'),
+                                 verify_cmd=args.get('verify_cmd'))
         if action in FINALIZING_OPERATIONS:
             toolchain_bin = self.ctx.get_config('local_toolchain_bin', '')
             backend = None
