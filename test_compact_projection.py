@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 
 from test_plugin import Ctx, load_plugin
@@ -110,3 +111,61 @@ class CompactProjectionTests(unittest.TestCase):
             self.assertIn('settle_lost_runner(', card['next_action'])
             self.assertEqual(card['task_id'], tid)
             self.assertNotIn('runner_identity', task)
+
+    def test_status_compact_includes_process_shape_while_full_list_close_unchanged(self):
+        tid = self.start()
+        started_at = time.strftime('%a %b %d %H:%M:%S %Y', time.gmtime(time.time() - 120))
+        self.store.update(tid, state='running', runner_identity={'started_at': started_at})
+        self.store.event(tid, '1:1', 'stage', 'analyzing', turn=1)
+        self.store.event(tid, '1:2', 'tool', 'call_1 read_file read completed', turn=1)
+
+        expected_keys = {
+            'elapsed_s', 'idle_s', 'event_counts', 'top_tools', 'window_s',
+            'window_tools', 'window_edits', 'window_stages', 'files_written',
+            'last_stage', 'churn_warn',
+        }
+        for response in (self.status(tid), self.status(tid, detail='compact')):
+            task = response['task']
+            self.assertIn('process_shape', task)
+            shape = task['process_shape']
+            self.assertEqual(set(shape.keys()), expected_keys)
+            self.assertNotIn('state', shape)
+            self.assertGreaterEqual(shape['elapsed_s'], 115)
+            self.assertNotIn('runner_identity', task)
+            self.assertLessEqual(len(json.dumps(shape, ensure_ascii=False).encode('utf-8')), 450)
+
+        full_status = self.status(tid, detail='full')
+        self.assertNotIn('process_shape', full_status['task'])
+        raw = self.store.get(tid)
+        raw_public = self.mod.project_public_task(raw, surface='hermes-native')
+        expected_full = dict(
+            task=raw_public,
+            recovery=self.mod.recovery_card(raw_public, self.store.path, host='hermes-native'),
+        )
+        self.assertEqual(
+            json.dumps(full_status, ensure_ascii=False),
+            json.dumps(expected_full, ensure_ascii=False),
+        )
+
+        compact_list = self.coord.handle(dict(action='list'))
+        for task in compact_list['tasks']:
+            self.assertNotIn('process_shape', task)
+
+        full_list = self.coord.handle(dict(action='list', detail='full', include_closed=True))
+        for task in full_list['tasks']:
+            self.assertNotIn('process_shape', task)
+
+        self.store.update(
+            tid,
+            state='completed',
+            native_result={'result': 'done', 'turn': 1},
+            native_cleanup={
+                'session_unloaded': True,
+                'turn': 1,
+                'workers': ['w1'],
+                'evidence': 'native-add-kill-completed-and-session-unload',
+            },
+        )
+        closed = self.coord.handle(dict(action='close', task_id=tid, expected_turn=1))
+        self.assertEqual(closed['task']['state'], 'closed')
+        self.assertNotIn('process_shape', closed['task'])

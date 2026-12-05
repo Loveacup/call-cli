@@ -1375,6 +1375,70 @@ raise SystemExit(int(os.environ.get('ACPX_FAKE_EXIT','0')))
                 self.assertEqual((rc, result['state']), (1, 'unknown'))
                 self.assertFalse((result.get('turn_settlement') or {}).get('protocol_settled'))
 
+    def test_quiet_notice_stdout_has_process_shape_and_fresh_recovery(self):
+        import contextlib, io, json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from runner import run_task
+        task = self.task('fresh recovery')
+        task = self.store.claim_launch(task['id'], 1, 1)
+
+        def fake_run(store, _task, emit):
+            store.update(
+                task['id'],
+                questions=['1:1'],
+                commands={'cmd-fresh': {'status': 'accepted'}},
+            )
+            emit('stage', 'working')
+            emit(
+                'stage',
+                'Coordinator review requested (checkpoint); elapsed 600s.',
+                quiet_notice=True,
+                notice_kind='checkpoint',
+                elapsed=600,
+            )
+            return SimpleNamespace(state='completed', exit_code=0, stop_reason='end_turn', note=None)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), patch(
+            'runner.backend_for', return_value=SimpleNamespace(run=fake_run)
+        ):
+            rc = run_task(self.store.path, task['id'], turn=1, launch_id=task['launch_id'], epoch=1)
+
+        self.assertEqual(rc, 0)
+        frames = [json.loads(line) for line in out.getvalue().splitlines()]
+        stage_frames = [f for f in frames if f['event'] == 'stage' and not f.get('quiet_notice')]
+        self.assertEqual(len(stage_frames), 1)
+        self.assertEqual(stage_frames[0]['recovery']['questions'], ['1:1'])
+        self.assertEqual(stage_frames[0]['recovery']['commands'], {'cmd-fresh': 'accepted'})
+
+        quiet_frames = [f for f in frames if f.get('quiet_notice') is True]
+        self.assertEqual(len(quiet_frames), 1)
+        quiet_frame = quiet_frames[0]
+        self.assertIn('process_shape', quiet_frame)
+        shape = quiet_frame['process_shape']
+        self.assertEqual(
+            set(shape.keys()),
+            {
+                'elapsed_s', 'idle_s', 'event_counts', 'top_tools', 'window_s',
+                'window_tools', 'window_edits', 'window_stages', 'files_written',
+                'last_stage', 'churn_warn',
+            },
+        )
+        self.assertNotIn('state', shape)
+        self.assertLessEqual(len(json.dumps(shape, ensure_ascii=False).encode('utf-8')), 450)
+        self.assertEqual(quiet_frame['recovery']['questions'], ['1:1'])
+        self.assertEqual(quiet_frame['recovery']['commands'], {'cmd-fresh': 'accepted'})
+
+        persisted = self.store.events(task['id'], self.origin)
+        quiet_rows = [e for e in persisted if e.get('quiet_notice') is True]
+        self.assertEqual(len(quiet_rows), 1)
+        self.assertNotIn('process_shape', quiet_rows[0])
+
+        completed_frames = [f for f in frames if f['event'] == 'completed']
+        self.assertEqual(len(completed_frames), 1)
+        self.assertEqual(completed_frames[0]['recovery']['reservation']['state'], 'completed')
+
 
 if __name__ == '__main__':
     unittest.main()

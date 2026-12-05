@@ -162,6 +162,7 @@ _HERMES_COMPACT_FIELDS = frozenset({
     'native_permission', 'native_cleanup', 'native_cancel', 'native_result',
     'coordination_ledger', 'isolation', 'resource', 'release_epoch',
     'exit_code', 'stop_reason', 'launch_id', 'timeout', 'close_diagnostic',
+    'process_shape',
 })
 _NATIVE_RESULT_PREVIEW_CHARS = 400
 
@@ -1377,7 +1378,7 @@ class Store:
             ReleaseFence.resources(db, task, source='preprompt-failure', actor=task['controller'])
         return event
 
-    def events(self, task_id, origin, after=0):
+    def events(self, task_id, origin=None, after=0):
         self.get(task_id, origin)
         with self.ro_connect() as db:
             return [dict(seq=r['rowid'], **json.loads(r['data'])) for r in db.execute(

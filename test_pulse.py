@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -471,6 +472,411 @@ class StoreTsAndWalTests(unittest.TestCase):
                 evs = wal_store.events(t_wal["id"], self.origin)
                 self.assertEqual(len(evs), 1)
                 self.assertEqual(evs[0]["text"], "read pending")
+
+
+class ProcessShapeTests(unittest.TestCase):
+    EXPECTED_KEYS = {
+        "elapsed_s",
+        "idle_s",
+        "event_counts",
+        "top_tools",
+        "window_s",
+        "window_tools",
+        "window_edits",
+        "window_stages",
+        "files_written",
+        "last_stage",
+        "churn_warn",
+    }
+
+    def test_build_process_shape_exact_11_keys_and_no_state_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            (cwd / "out.txt").write_text("ok\n")
+            now = time.time()
+            started = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(now - 120))
+            task = {
+                "state": "running",
+                "device": "local",
+                "write": True,
+                "cwd": str(cwd),
+                "runner_identity": {"started_at": started},
+            }
+            ev = [
+                {"kind": "started", "text": "local/agy", "ts": now - 115},
+                {"kind": "stage", "text": "analyzing", "ts": now - 90},
+                {"kind": "tool", "text": "call_1 read_file read completed", "ts": now - 70},
+                {"kind": "tool", "text": "call_2 write_file edit completed", "ts": now - 50},
+                {"kind": "answer", "text": "draft", "ts": now - 40},
+                {"kind": "stage", "text": "implementing", "ts": now - 20},
+            ]
+
+            shape = pulse.build_process_shape(task, ev, now=now, window=900)
+
+        self.assertEqual(set(shape.keys()), self.EXPECTED_KEYS)
+        self.assertNotIn("state", shape)
+        self.assertGreaterEqual(shape["elapsed_s"], 115)
+        self.assertLessEqual(shape["elapsed_s"], 135)
+        self.assertGreaterEqual(shape["idle_s"], 15)
+        self.assertLessEqual(shape["idle_s"], 30)
+        self.assertEqual(shape["window_s"], 900)
+        self.assertEqual(shape["window_tools"], 2)
+        self.assertEqual(shape["window_edits"], 1)
+        self.assertEqual(shape["window_stages"], 2)
+        self.assertEqual(shape["files_written"], 1)
+        self.assertEqual(shape["last_stage"], "implementing")
+        self.assertIs(shape["churn_warn"], False)
+        self.assertTrue(shape["event_counts"])
+        if isinstance(shape["event_counts"], dict):
+            self.assertEqual(shape["event_counts"].get("stage"), 2)
+            self.assertEqual(shape["event_counts"].get("tool"), 2)
+        self.assertTrue(shape["top_tools"])
+        if isinstance(shape["top_tools"], dict):
+            self.assertEqual(shape["top_tools"].get("read_file"), 1)
+            self.assertEqual(shape["top_tools"].get("write_file"), 1)
+        else:
+            serialized = json.dumps(shape["top_tools"], ensure_ascii=False)
+            self.assertIn("read_file", serialized)
+            self.assertIn("write_file", serialized)
+
+    def test_build_process_shape_hard_450_utf8_byte_cap_with_cjk_and_long_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            now = time.time()
+            started = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(now - 200))
+            task = {
+                "state": "running",
+                "device": "local",
+                "write": True,
+                "cwd": str(cwd),
+                "runner_identity": {"started_at": started},
+            }
+            tool_a = "tool_alpha_" + "a" * 59
+            tool_b = "tool_bravo_" + "b" * 59
+            tool_c = "tool_charlie_" + "c" * 57
+            long_stage = "甲" * 120
+            ev = [
+                {"kind": "started", "text": "local/agy", "ts": now - 190},
+                {"kind": "diagnostic", "text": "routine obs", "ts": now - 150},
+                {"kind": "skill", "text": "skill-1", "ts": now - 120},
+                {"kind": "tool", "text": f"call_1 {tool_a} read completed", "ts": now - 90},
+                {"kind": "tool", "text": f"call_2 {tool_a} read completed", "ts": now - 80},
+                {"kind": "tool", "text": f"call_3 {tool_b} read completed", "ts": now - 70},
+                {"kind": "tool", "text": f"call_4 {tool_b} read completed", "ts": now - 60},
+                {"kind": "tool", "text": f"call_5 {tool_c} read completed", "ts": now - 50},
+                {"kind": "stage", "text": long_stage, "ts": now - 10},
+            ]
+
+            shape = pulse.build_process_shape(task, ev, now=now, window=900)
+
+        encoded = json.dumps(shape, ensure_ascii=False).encode("utf-8")
+        self.assertLessEqual(len(encoded), 450)
+        self.assertEqual(set(shape.keys()), self.EXPECTED_KEYS)
+        self.assertNotIn("state", shape)
+        self.assertTrue(shape["top_tools"])
+        self.assertTrue(shape["event_counts"])
+        last_stage = shape["last_stage"]
+        self.assertIsInstance(last_stage, str)
+        self.assertTrue(last_stage)
+        self.assertNotIn("\ufffd", last_stage)
+        self.assertEqual(last_stage.encode("utf-8").decode("utf-8"), last_stage)
+        prefix = (
+            last_stage[:-1]
+            if last_stage.endswith("…")
+            else (last_stage[:-3] if last_stage.endswith("...") else last_stage)
+        )
+        self.assertTrue(prefix)
+        self.assertTrue(long_stage.startswith(prefix))
+
+    def test_build_process_shape_idle_s_excludes_quiet_notice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            now = time.time()
+            started = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(now - 700))
+            task = {
+                "state": "running",
+                "device": "local",
+                "write": True,
+                "cwd": str(cwd),
+                "runner_identity": {"started_at": started},
+            }
+            ev = [
+                {"kind": "stage", "text": "real step", "ts": now - 650},
+                {
+                    "kind": "stage",
+                    "text": "Coordinator review requested (checkpoint); elapsed 650s.",
+                    "quiet_notice": True,
+                    "notice_kind": "checkpoint",
+                    "ts": now - 5,
+                },
+            ]
+
+            shape = pulse.build_process_shape(task, ev, now=now, window=900)
+
+        self.assertGreaterEqual(shape["idle_s"], 650)
+        self.assertEqual(shape["last_stage"], "real step")
+
+    def test_files_written_bounded_depth_and_entries_and_skipped_for_inactive_or_remote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # (a) Deep nesting: depth 4 included, depth 5 excluded
+            deep_root = tmp_path / "depth"
+            (deep_root / "a" / "b" / "c" / "d" / "e").mkdir(parents=True)
+            (deep_root / "a" / "b" / "c" / "d" / "ok.txt").write_text("ok\n")
+            (deep_root / "a" / "b" / "c" / "d" / "e" / "deep.txt").write_text("deep\n")
+            self.assertEqual(
+                pulse.files_written(str(deep_root), 900, max_depth=4, max_entries=2000),
+                1,
+            )
+
+            # (b) Entry cap: default <= 2000 and explicit max_entries=50 <= 50
+            cap_default = tmp_path / "cap_default"
+            cap_default.mkdir()
+            for i in range(2050):
+                (cap_default / f"f_{i:04d}.txt").write_text("x\n")
+            default_count = pulse.files_written(str(cap_default), 900)
+            self.assertGreater(default_count, 0)
+            self.assertLessEqual(default_count, 2000)
+
+            cap_50 = tmp_path / "cap_50"
+            cap_50.mkdir()
+            for i in range(80):
+                (cap_50 / f"g_{i:02d}.txt").write_text("x\n")
+            bounded_count = pulse.files_written(str(cap_50), 900, max_depth=4, max_entries=50)
+            self.assertGreater(bounded_count, 0)
+            self.assertLessEqual(bounded_count, 50)
+
+            # (c) Inactive local tasks and remote tasks skip os.walk
+            now = time.time()
+            reads = [
+                {"kind": "tool", "text": f"call_r{i} read_file read completed", "ts": now - 60 + i}
+                for i in range(25)
+            ]
+            cases = [
+                {"state": "completed", "device": "local", "write": True, "cwd": str(deep_root)},
+                {"state": "closed", "device": "local", "write": True, "cwd": str(deep_root)},
+                {"state": "cancelled", "device": "local", "write": True, "cwd": str(deep_root)},
+                {"state": "running", "device": "worker-laptop", "write": True, "cwd": str(deep_root)},
+            ]
+            with patch.object(pulse.os, "walk", side_effect=AssertionError("must not walk")):
+                for task in cases:
+                    with self.subTest(state=task["state"], device=task["device"]):
+                        shape = pulse.build_process_shape(task, reads, now=now, window=900)
+                        self.assertEqual(shape["files_written"], -1)
+                        self.assertIs(shape["churn_warn"], False)
+
+    def test_shared_scratch_root_excluded_while_dedicated_subdir_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            scratch_root = fake_home / ".hermes" / "cache" / "scratch"
+            scratch_root.mkdir(parents=True)
+            (scratch_root / "shared_artifact.txt").write_text("shared\n")
+            subdir = scratch_root / "writer-task"
+            subdir.mkdir()
+            (subdir / "task_output.txt").write_text("dedicated\n")
+
+            now = time.time()
+            started = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(int(now) - 120))
+            reads = [
+                {"kind": "tool", "text": f"call_r{i} read_file read completed", "ts": now - 60 + i}
+                for i in range(25)
+            ]
+            task_root = {
+                "state": "running",
+                "device": "local",
+                "write": True,
+                "cwd": str(scratch_root),
+                "runner_identity": {"started_at": started},
+            }
+            task_sub = {
+                "state": "running",
+                "device": "local",
+                "write": True,
+                "cwd": str(subdir),
+                "runner_identity": {"started_at": started},
+            }
+
+            with patch.dict(os.environ, {"HOME": str(fake_home)}):
+                with patch.object(pulse.os, "walk", side_effect=AssertionError("must not walk")):
+                    self.assertEqual(pulse.files_written(str(scratch_root), 900), -1)
+                    shape_root = pulse.build_process_shape(task_root, reads, now=now, window=900)
+                self.assertEqual(shape_root["files_written"], -1)
+                self.assertIs(shape_root["churn_warn"], False)
+
+                shape_sub = pulse.build_process_shape(task_sub, reads, now=now, window=900)
+                self.assertEqual(shape_sub["files_written"], 1)
+                self.assertIs(shape_sub["churn_warn"], False)
+
+    def test_shared_temp_roots_excluded_without_walking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            patched_tmp = Path(tmp) / "patched_tmp"
+            patched_tmp.mkdir()
+            (patched_tmp / "fresh.txt").write_text("fresh\n")
+
+            now = time.time()
+            started = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(int(now) - 120))
+            reads = [
+                {"kind": "tool", "text": f"call_r{i} read_file read completed", "ts": now - 60 + i}
+                for i in range(25)
+            ]
+            roots = ["/tmp"]
+            if os.path.isdir("/private/tmp"):
+                roots.append("/private/tmp")
+            roots.append(str(patched_tmp))
+
+            with patch.object(pulse.tempfile, "gettempdir", return_value=str(patched_tmp)):
+                with patch.object(pulse.os, "walk", side_effect=AssertionError("must not walk")):
+                    for root in roots:
+                        with self.subTest(root=root):
+                            self.assertEqual(pulse.files_written(root, 900), -1)
+                            task = {
+                                "state": "running",
+                                "device": "local",
+                                "write": True,
+                                "cwd": root,
+                                "runner_identity": {"started_at": started},
+                            }
+                            shape = pulse.build_process_shape(task, reads, now=now, window=900)
+                            self.assertEqual(shape["files_written"], -1)
+                            self.assertIs(shape["churn_warn"], False)
+
+    def test_isolated_task_excludes_checkout_band_and_counts_post_grace_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wt = Path(tmp) / "wt"
+            wt.mkdir()
+            now = time.time()
+            started_ts = int(now) - 120
+            started_at = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(started_ts))
+            task = {
+                "state": "running",
+                "device": "local",
+                "write": True,
+                "cwd": str(wt),
+                "isolation": {"worktree": str(wt), "branch": "call/test"},
+                "runner_identity": {"started_at": started_at},
+            }
+            reads = [
+                {"kind": "tool", "text": f"call_r{i} read_file read completed", "ts": now - 60 + i}
+                for i in range(25)
+            ]
+
+            checkout_file = wt / "checkout.py"
+            checkout_file.write_text("base\n")
+            os.utime(checkout_file, (started_ts + 5, started_ts + 5))
+            boundary_file = wt / "boundary.py"
+            boundary_file.write_text("boundary\n")
+            os.utime(boundary_file, (started_ts + 10, started_ts + 10))
+
+            shape_checkout = pulse.build_process_shape(task, reads, now=now, window=900)
+            self.assertEqual(shape_checkout["files_written"], 0)
+            self.assertIs(shape_checkout["churn_warn"], True)
+
+            edit_file = wt / "edit.py"
+            edit_file.write_text("edited\n")
+            os.utime(edit_file, (started_ts + 15, started_ts + 15))
+
+            shape_edited = pulse.build_process_shape(task, reads, now=now, window=900)
+            self.assertEqual(shape_edited["files_written"], 1)
+            self.assertIs(shape_edited["churn_warn"], False)
+
+    def test_isolated_task_missing_started_at_returns_minus_one_without_churn_warn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wt = Path(tmp) / "wt"
+            wt.mkdir()
+            (wt / "recent.py").write_text("x = 1\n")
+            now = time.time()
+            reads = [
+                {"kind": "tool", "text": f"call_r{i} read_file read completed", "ts": now - 60 + i}
+                for i in range(25)
+            ]
+            for identity in (None, {}, {"started_at": ""}):
+                task = {
+                    "state": "running",
+                    "device": "local",
+                    "write": True,
+                    "cwd": str(wt),
+                    "isolation": {"worktree": str(wt), "branch": "call/test"},
+                }
+                if identity is not None:
+                    task["runner_identity"] = identity
+                with self.subTest(runner_identity=identity):
+                    with patch.object(pulse.os, "walk", side_effect=AssertionError("must not walk")):
+                        shape = pulse.build_process_shape(task, reads, now=now, window=900)
+                    self.assertEqual(shape["files_written"], -1)
+                    self.assertIs(shape["churn_warn"], False)
+
+    def test_pulse_cli_excludes_shared_tmp_and_isolation_checkout_band(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db = tmp_path / "cli_guards.sqlite3"
+            wt_edit = tmp_path / "wt_edit"
+            wt_edit.mkdir()
+            wt_churn = tmp_path / "wt_churn"
+            wt_churn.mkdir()
+
+            now = time.time()
+            started_ts = int(now) - 120
+            started_at = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(started_ts))
+
+            f_early = wt_edit / "checkout.py"
+            f_early.write_text("base\n")
+            os.utime(f_early, (started_ts + 5, started_ts + 5))
+            f_real = wt_edit / "real_edit.py"
+            f_real.write_text("edited\n")
+            os.utime(f_real, (started_ts + 15, started_ts + 15))
+
+            f_churn_early = wt_churn / "checkout_only.py"
+            f_churn_early.write_text("base\n")
+            os.utime(f_churn_early, (started_ts + 5, started_ts + 5))
+
+            reads = [
+                {"kind": "tool", "text": f"call_r{i} read_file read completed", "ts": now - 60 + i}
+                for i in range(25)
+            ]
+            _make_pulse_db(db, [
+                ("t_tmp", {
+                    "state": "running",
+                    "write": True,
+                    "cwd": "/tmp",
+                    "runner_identity": {"started_at": started_at},
+                }, reads),
+                ("t_iso_edit", {
+                    "state": "running",
+                    "write": True,
+                    "cwd": str(wt_edit),
+                    "isolation": {"worktree": str(wt_edit), "branch": "call/edit"},
+                    "runner_identity": {"started_at": started_at},
+                }, reads),
+                ("t_iso_churn", {
+                    "state": "running",
+                    "write": True,
+                    "cwd": str(wt_churn),
+                    "isolation": {"worktree": str(wt_churn), "branch": "call/churn"},
+                    "runner_identity": {"started_at": started_at},
+                }, reads),
+            ])
+
+            out = subprocess.run(
+                [sys.executable, str(PULSE), "--db", str(db), "--window", "900"],
+                capture_output=True, text=True, check=True,
+            ).stdout
+
+        lines = out.strip().splitlines()
+        tmp_idx = next(i for i, line in enumerate(lines) if line.startswith("t_tmp "))
+        self.assertIn("files_written_15m=-1", lines[tmp_idx])
+        self.assertNotIn("steer or cancel", lines[tmp_idx + 1])
+
+        iso_edit_idx = next(i for i, line in enumerate(lines) if line.startswith("t_iso_edit "))
+        self.assertIn("files_written_15m=1", lines[iso_edit_idx])
+        self.assertNotIn("steer or cancel", lines[iso_edit_idx + 1])
+
+        iso_churn_idx = next(i for i, line in enumerate(lines) if line.startswith("t_iso_churn "))
+        self.assertIn("files_written_15m=0", lines[iso_churn_idx])
+        self.assertIn("steer or cancel", lines[iso_churn_idx + 1])
 
 
 if __name__ == "__main__":

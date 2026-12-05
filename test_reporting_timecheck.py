@@ -321,6 +321,96 @@ class EventNoiseReductionTests(unittest.TestCase):
             self.assertEqual([f['interaction_seq'] for f in action_frames], [0, 1])
             self.assertEqual(frames[-1]['event'], 'completed')
 
+    def test_suppressed_events_invoke_zero_store_get_and_quiet_notice_carries_process_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / 'tasks.db')
+            origin = Origin('test', 's1', 'k1')
+            task = store.create(origin, 'local', 'agy', tmp, 'suppressed_zero_get', False)
+            task = store.claim_launch(task['id'], 1, 1)
+
+            original_get = Store.get
+            get_calls = []
+            pre_fake_run_gets = []
+            suppressed_deltas = {}
+
+            def counting_get(store_self, *args, **kwargs):
+                get_calls.append((args, kwargs))
+                return original_get(store_self, *args, **kwargs)
+
+            def fake_run(_store, _task, emit_fn):
+                pre_fake_run_gets.append(len(get_calls))
+
+                before = len(get_calls)
+                emit_fn('diagnostic', 'routine obs', reason_code='record_observed')
+                suppressed_deltas['diagnostic'] = len(get_calls) - before
+
+                before = len(get_calls)
+                emit_fn('skill', 'skill-1 read')
+                suppressed_deltas['skill'] = len(get_calls) - before
+
+                before = len(get_calls)
+                emit_fn('answer', 'intermediate answer')
+                suppressed_deltas['answer'] = len(get_calls) - before
+
+                emit_fn('stage', 'step1')
+                before = len(get_calls)
+                emit_fn('stage', 'step1')
+                suppressed_deltas['repeated_stage'] = len(get_calls) - before
+
+                for i in range(1, 13):
+                    emit_fn('tool', f'call_{i} read_file read completed')
+                for idx in (13, 14):
+                    before = len(get_calls)
+                    emit_fn('tool', f'call_{idx} read_file read completed')
+                    suppressed_deltas[f'tool_{idx}'] = len(get_calls) - before
+
+                emit_fn(
+                    'stage',
+                    'Coordinator review requested (checkpoint); elapsed 600s.',
+                    quiet_notice=True,
+                    notice_kind='checkpoint',
+                    elapsed=600,
+                )
+                return SimpleNamespace(state='completed', exit_code=0, stop_reason='end_turn', note=None)
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), patch(
+                'runner.backend_for', return_value=SimpleNamespace(run=fake_run)
+            ), patch.object(Store, 'get', side_effect=counting_get, autospec=True):
+                rc = run_task(store.path, task['id'], turn=1, launch_id=task['launch_id'], epoch=1)
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(pre_fake_run_gets, [2])
+            self.assertEqual(
+                set(suppressed_deltas.keys()),
+                {'diagnostic', 'skill', 'answer', 'repeated_stage', 'tool_13', 'tool_14'},
+            )
+            for label, delta in suppressed_deltas.items():
+                self.assertEqual(delta, 0, label)
+
+            raw_lines = out.getvalue().splitlines()
+            quiet_matches = [(line, json.loads(line)) for line in raw_lines if json.loads(line).get('quiet_notice') is True]
+            self.assertEqual(len(quiet_matches), 1)
+            quiet_line, quiet_frame = quiet_matches[0]
+            self.assertLess(len(quiet_line.encode('utf-8')), 1800)
+            self.assertIn('process_shape', quiet_frame)
+            shape = quiet_frame['process_shape']
+            self.assertEqual(
+                set(shape.keys()),
+                {
+                    'elapsed_s', 'idle_s', 'event_counts', 'top_tools', 'window_s',
+                    'window_tools', 'window_edits', 'window_stages', 'files_written',
+                    'last_stage', 'churn_warn',
+                },
+            )
+            self.assertNotIn('state', shape)
+            self.assertLessEqual(len(json.dumps(shape, ensure_ascii=False).encode('utf-8')), 450)
+
+            persisted = store.events(task['id'], origin)
+            quiet_rows = [e for e in persisted if e.get('quiet_notice') is True]
+            self.assertEqual(len(quiet_rows), 1)
+            self.assertNotIn('process_shape', quiet_rows[0])
+
 
 class ReviewTrackerTests(unittest.TestCase):
     def test_review_tracker_distinguishes_quiet_tool_churn_only_and_substantive_progress(self):
