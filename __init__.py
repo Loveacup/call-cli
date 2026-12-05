@@ -9,7 +9,7 @@ import sys
 from .origin import Origin
 from .bridge import capture_origin, capture_origin_context, SETTLED_STATES, project_public_task
 from .native_continuity import NativeStore as Store
-from .collab import create_start_task
+from .collab import close_isolated_worktree, converge_task, create_start_task
 from .backends import BACKENDS, prepare_start
 from .skills import SKILLS_SCHEMA
 from .recovery import FINALIZING_OPERATIONS, diagnostic_projection, lost_runner_settlement_projection, recovery_card, resource_recovery_projection
@@ -18,9 +18,9 @@ _COMPACT_TASK_ACTIONS = frozenset({'list', 'status', 'close'})
 
 SCHEMA={
     'name':'call_cli',
-    'description':'Coordinate OMP, Codex, Pi or AGY via ACPX. Starts a native tracked background task with progress/completion returned to this exact Hermes session/topic. Use task_id for status/events/reply/intervene/cancel/close; never guess the latest session.',
+    'description':'Coordinate OMP, Codex, Pi or AGY via ACPX. Starts a native tracked background task with progress/completion returned to this exact Hermes session/topic. Use exact task_id for task actions; never guess the latest session.',
     'parameters':{'type':'object','properties':{
-        'action':{'type':'string','enum':['start','list','status','events','reply','dialogue','permission','intervene','cancel','close','reconcile','settle_lost_runner','release_only','recovery_status'], 'description':'list/status/events/recovery_status are strictly read-only. recovery_status: read-only exact-task resource_recovery and closed-set diagnostic projection for current authorized release profile; no business content, paths, routes, or control. intervene: retry with the same command_id after cancellation settles to launch the successor turn. settle_lost_runner: Step 1 recovery when an active running/cancelling turn loses its daemonless runner process (dead/zombie/PID-reused); verifies runner death, settles turn to unknown/HOLD retaining write lock, and fences the turn before Step 2 release_only; returns only closed-set resource_recovery and sanitized receipt (no task record, business content, paths, routes, or actor). release_only: release an exact unknown task using observed expected_turn, or explicitly retire a proven unlaunched local read-only standalone queue entry with abandon=true. For a settled local non-native exact record, close at most once and verify strictly; uncertainty retains HOLD. For unknown tasks, abandon=true releases ownership without stop proof; native/detached work may still be active. No business continuation or success claim'},
+        'action':{'type':'string','enum':['start','list','status','events','reply','dialogue','permission','intervene','cancel','close','converge','reconcile','settle_lost_runner','release_only','recovery_status'], 'description':'list/status/events/recovery_status are strictly read-only. converge: explicitly harvest and merge a settled isolated task into its saved target branch; close never merges. recovery_status: read-only exact-task resource_recovery and closed-set diagnostic projection for current authorized release profile; no business content, paths, routes, or control. intervene: retry with the same command_id after cancellation settles to launch the successor turn. settle_lost_runner: Step 1 recovery when an active running/cancelling turn loses its daemonless runner process (dead/zombie/PID-reused); verifies runner death, settles turn to unknown/HOLD retaining write lock, and fences the turn before Step 2 release_only; returns only closed-set resource_recovery and sanitized receipt (no task record, business content, paths, routes, or actor). release_only: release an exact unknown task using observed expected_turn, or explicitly retire a proven unlaunched local read-only standalone queue entry with abandon=true. For a settled local non-native exact record, close at most once and verify strictly; uncertainty retains HOLD. For unknown tasks, abandon=true releases ownership without stop proof; native/detached work may still be active. No business continuation or success claim'},
         'task_id':{'type':'string'},
         'permission_id':{'type':'string'},
         'script_sha256':{'type':'string'},
@@ -143,13 +143,13 @@ class Coordinator:
                                  agy_swarm=args.get('agy_swarm'),agy_worker_model=args.get('agy_worker_model'),agy_mode=args.get('agy_mode'))
             command(device,args.get('remote_shell','posix'),['acpx'])  # Validate host alias before any state change.
             origin_context=capture_origin_context(self.get_env, origin, surface='hermes-native')
-            task,isolation=create_start_task(
+            task=create_start_task(
                 store,origin,device,agent,cwd,prompt,args.get('write',False) is True,args.get('resource',''),
                 isolate=isolate,skills=args.get('skills'),initiating_surface='hermes-native',
                 group=args.get('group'),origin_context=origin_context,
             )
             task=store.update(task['id'],shell=args.get('remote_shell','posix'),timeout=None,continuation_version=2,
-                              needs_session=True,acpx_created=False,session_creation_attempted=False,**fields,**isolation)
+                              needs_session=True,acpx_created=False,session_creation_attempted=False,**fields)
             return self.launch(store,task)
         if action=='permission':
             task=store.permission(task['id'],origin,expected_turn=args.get('expected_turn'), command_id=args.get('command_id'),
@@ -211,6 +211,10 @@ class Coordinator:
             receipt = settle_lost_runner(store, origin, tid, args.get('expected_turn'))
             current, release_receipt = store.recovery_snapshot(tid, origin)
             return lost_runner_settlement_projection(current, receipt, release_receipt, task_id=tid)
+        if action == 'converge':
+            if set(args) - {'action', 'task_id', 'expected_turn'}:
+                raise ValueError('converge accepts only task_id and optional expected_turn')
+            return converge_task(store, origin, args.get('task_id'), expected_turn=args.get('expected_turn'))
         if action in FINALIZING_OPERATIONS:
             toolchain_bin = self.ctx.get_config('local_toolchain_bin', '')
             backend = None
@@ -226,7 +230,12 @@ class Coordinator:
             current = store.release_target(task['id'],origin) if action=='release_only' else store.get(task['id'],origin)
             if action=='release_only' and receipt.get('operation') == 'unlaunched-queue-retirement':
                 return {'resource_recovery':resource_recovery_projection(current,receipt)}
-            return {'task':current,'receipt':receipt}
+            result = {'task': current, 'receipt': receipt}
+            if action == 'close':
+                worktree_cleanup = close_isolated_worktree(store, current, receipt)
+                if worktree_cleanup is not None:
+                    result['worktree_cleanup'] = worktree_cleanup
+            return result
         raise ValueError('Unknown action')
 
     @staticmethod

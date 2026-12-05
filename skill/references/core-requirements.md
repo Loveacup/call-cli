@@ -38,16 +38,17 @@
 
 ## Hermes 透明 Git/worktree 管理（未部署源码候选）
 
-- **轻量、零守护进程、由协调者自然判断（未部署源码候选）**：纯标准库薄辅助 `git_worktree.py`（无 daemon、不写 SQLite、不修改 `bridge.py` 写锁语义及 `call_cli`/`call_cli_omp` 工具 Schema）仅封装重复且易错的 Git 动作，不在代码中另造“策略选择状态机”。是否使用 Git/worktree 由协调者（Hermes）依据任务自然选择，**不强制所有任务 Git 化、也不每次询问用户开关**，并保持正常成功链路最短：
+- **轻量、零守护进程、由协调者自然判断（未部署源码候选）**：纯标准库薄辅助 `git_worktree.py` 封装 Git 动作，不写 SQLite，不修改写锁语义，不另造策略状态机。是否使用普通目录、单仓直写或仓外同级 worktree 由协调者判断，不强制 Git 化，也不每次询问用户开关。
   1. **普通目录**：非 Git 目录的轻读写或单线任务直接推进并验收，不强行建仓；仅在确需隔离或回溯且位于授权任务目录（拒绝 `/`、`$HOME` 及宿主系统根目录）时按需 `init-repo`。
   2. **单仓直接推进**：既有单仓内的单写者常规任务直接在该仓推进，保护用户既有未提交改动，不额外建 worktree。
   3. **并行／写隔离 Worktree**：需并行写者或隔离实验时，由协调者在派工前准备**仓外同级** worktree，启动即明确收敛目标（`target_dir`/`target_branch`），并在授权范围内承担完整收束，不把合并甩给用户。
 - **仓外同级 Worktree 与 Fail-Closed 边界**：`bridge.py:_check_writers` 按规范化路径相等与父子前缀重叠做写锁互斥，仓内 `.agents/worktrees/*` 会与仓根互锁；隔离时统一使用**仓外同级目录**，保留 `relative_subdir` → 有效 `cwd`。worktree **只隔离已检出文件**，不是权限沙箱，也不继承主仓未提交脏文件或未跟踪文件。一旦请求隔离、建树、路径校验（如指向仓内／仓根／仓父目录或非法相对路径）或复用分支归属校验失败，**立即 fail-closed 停工报错**，严禁静默回退原工作区；返工或续作在确认前序停写后串行复用同一检出。
 - **透明告知与简洁汇报**：向用户与执行方简要透明写明 **“Git/worktree 由 Hermes 管理”**、分支／实际检出目录（`worktree_root` 与有效 `cwd`）、`device`、检出读回基线 `base_commit` 与收敛目标；不把逐项事实字段清单或全 worker 停机证明当正常成功链路的硬门槛。
-- **收束闭环（收获 → 保护用户改动 → 串行整合 → 目标复验 → 默认清理或明因保留）**：
+- **收束闭环**：派发时保存 `base_commit` 和命名的 `target_branch`。获合入授权后，对已结算的本机隔离任务显式调用 `converge`；同仓请求串行，`changed_files` 相对于派发基线。`close` 不进入这条合入路径。
   - **收齐成果（`harvest`）**：先收集分支已提交及未提交／未跟踪交付（自动过滤 `__pycache__`/`.pytest_cache`/`.DS_Store`/`*.pyc`/`*.pyo` 等未跟踪噪声，按需校验 `allowed_paths`），禁止对主工作区执行 harvest。
   - **保护目标用户改动与冲突现场**：串行 `git merge --no-ff` 前检查目标仓 `MERGE_HEAD`、暂存区（staged）改动及与传入文件重叠的未提交／未跟踪改动，存在即停手并保留工作树（`disposition='retained_with_reason'`）；**严禁自动 `git stash`、`git reset`、`git clean`、`git worktree remove --force`/`-f` 或 `git branch -D`**，无重叠的非冲突用户改动原样保留。**遇真合并冲突时保留完整冲突现场与 worktree，绝不先机械执行 `git merge --abort`**（dirty merge 无法保证安全回滚），而是列明冲突文件并带建议升级用户。
-  - **四态交付严格区分与默认清理**：交付核对仍区分**分支提交（`branch_commits`）／未提交改动（`uncommitted_files`）／已集成（`integrated`）／已验证（`verified`）**，不在目标目录独立复验前以 commit 或合入推定 `verified`。当且仅当已整合、已复验（`verified=True`）、无活跃 writer 且工作区干净时，默认执行非强删清理（`git worktree remove` + `git branch -d`，`disposition='cleaned'`）；其余情况保留并明确返回 `disposition='retained_with_reason'` 与非空 `retain_reasons`（替代默认长期留存）。主仓合入、现役 `current` 部署与对外 `push` 仍须独立授权。
+  - **四态交付**：区分分支提交（`branch_commits`）、未提交改动（`uncommitted_files`）、已集成（`integrated`）和已验证（`verified`）；独立复验前不声称验证成功。薄辅助 `converge` 的集成后自动清理仍要求验证通过。
+  - **`close` 的安全回收**：会话关闭且 runner 不活跃后，只回收干净的原隔离 checkout，且其 HEAD 等于派发基线或为保存的目标分支祖先。用非强制 `git worktree remove` 和 `git branch -d`，未提交、未合入或证据不足则保留并报告 `worktree_cleanup.retain_reasons`。squash/rebase 的补丁相似性不作删除证据。回收不等于业务验收，也不授权合并、推送或部署。
 - **薄辅助 CLI（未部署源码候选）**：`git_worktree.py` 提供 `init-repo` / `prepare` / `inspect` / `harvest` / `converge` / `check-cleanup` / `cleanup` 单行 JSON 子命令。
 
 

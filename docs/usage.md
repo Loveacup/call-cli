@@ -151,6 +151,8 @@ python3 /absolute/call-cli/collab.py --db /absolute/private/tasks.sqlite3 \
 
 取消受理不等于远端停止。确认实际轮次、退出与终止证据后再转移写权限；EOF、SSH 断线或超时不能代替停写证明。保留已有成果，未知状态不自动另派同一实现。
 
+**隔离任务（未部署源码）**：本机 `start --write --isolate`（Hermes/OMP: `write: true, isolate: true`）在同级 worktree 上派发并保存目标分支及基线。成果验收且有合入授权后，显式 `converge --task TASK_ID`（Hermes/OMP: `{"action":"converge","task_id":"TASK_ID"}`）；可另传 `--expected-turn` / `expected_turn` 防止使用旧轮。查看 `changed_files`、`integrated` 和 `verified`，冲突时查看 `conflicted_files` 并保留现场。集成后仍要在目标 checkout 复验。
+
 AGY native 薄桥把取消清理与业务成功分开：先由 `native_cancel_seal` 封口普通输入（`accepting=false`、生成 `native_cancel_id` 并将 `accepted` `dialogue` 标为 `not_sent`；`dialogue` 取消只确认未发或返回，不当已答），再转发单次原生 `session/cancel`，不发送逐员清理 prompt 或逐 worker `kill`；正常 seal 后晚到的 cancel/intervene 拒绝，`cancelled` 不能借 `native_result` 绕过关闭证明。
 
 在已提交 prompt 且前台以 `cancelled`/`end_turn` 结束时：若存在 `pending` `intervene`、支持 resume 且原 owner 优雅停止自然退出 `0`，保留 `native_resume_session_id` 供 `cancel+resume`；否则经精确 `session unload` 提交持久 `verified-cancellation` receipt（记 `all_descendants_proven_stopped=False`，不声称业务成功或后代全停）；未证保留 `unknown`/HOLD，不自动重放。
@@ -172,6 +174,8 @@ python3 /absolute/call-cli/collab.py --db /absolute/private/tasks.sqlite3 \
 ```
 
 `close` 会关闭自有 ACPX 会话并检查 `no-session`。关闭不明保留原定位，不删除任务库或手改状态制造成功。仅回收本任务拥有的会话、观察器和临时资源，不停止同名但归属不明的程序。
+
+隔离任务的 `close` 从不收获或合并。会话安全关闭后，查看 `worktree_cleanup`：干净且未离开派发基线或已被目标分支纳入版本历史时自动回收；否则保留并返回 `retain_reasons`。若仅分支删除被 Git 拒绝，另看 `branch_deleted` 和 `branch_retain_reason`。squash/rebase 不会自动当作已并入。
 
 ### 旧任务资源恢复
 
