@@ -521,7 +521,9 @@ class NativeBetweenRpcDrainTests(unittest.TestCase):
                         questions = c.status(client, task['id']).get('questions', [])
                         self.assertEqual(len(questions), 1)
                         c.dialogue(client, task['id'], 'yes proceed', expected_turn=1, command_id='answer-q1', question_id=questions[0])
-                        thread.join(5)
+                        # 5s was too tight under a full-suite load (one red in 839); the
+                        # assert still catches a deadlock, it just gets a fair wait budget.
+                        thread.join(30)
                         self.assertFalse(thread.is_alive())
                         code = outcome[0]
                     finally:
@@ -1076,7 +1078,9 @@ class Round1ReworkTests(unittest.TestCase):
                             self.assertEqual(len(questions), 1, c.status(client, task['id']))
                             c.dialogue(client, task['id'], reply, expected_turn=1,
                                        command_id=f'answer-q{idx}', question_id=questions[0])
-                        thread.join(5)
+                        # 5s was too tight under a full-suite load (one red in 839); the
+                        # assert still catches a deadlock, it just gets a fair wait budget.
+                        thread.join(30)
                         self.assertFalse(thread.is_alive())
                         code = outcome[0]
                     finally:
