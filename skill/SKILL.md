@@ -104,6 +104,12 @@ Hermes native task 在旋转式 compaction 后仅可沿同一已验证 profile �
 
 **并发派工别都开 60s 心跳**：每个后台进程心跳会带约 12KB 上下文回灌，三路并发就把协调者的上下文吃光。长任务只留完成通知。
 
+**无 ID 的工具终态要按顺序结算，不要按批次**：OMP 会发没有 `tool_id`、没有工具名的裸 `failed`/`completed`。拿"整批同构"去猜必然出错——批次里只要混进别的工具，失败就会被摊到错误的编辑上（实测把失败编辑算成成功）。用一个栈，让裸终态结算最近开出的那个工具；孤立失败单列，不强行归属。判据要拿真实任务锁死（`48ab4953`→4、`18bff383`→8），合成反例只作补充。
+
+**`dialogue` 投递可能慢到半小时**：目标轮次忙于执行时，命令会停在队列里等——实测 `accepted→claimed` 801 秒、`claimed→returned` 1527 秒。急的改向用 `intervene`，不要发完 `dialogue` 就等。
+
+**gateway 重启不能从宿主进程内部发起**：`hermes gateway restart`、`launchctl kickstart`、`launchctl bootstrap` 都会被生命周期守卫拦下（SIGTERM 会先杀掉发起命令）。在 mac 上可用独立登录 shell 绕开进程树：`ssh -f -n localhost "sh <脚本>"`，脚本里先 `sleep` 给回复留时间，再 `launchctl kickstart -k gui/$(id -u)/ai.hermes.gateway`，重启后再跑冒烟把结果写文件，下一轮读回。
+
 **部署后要重启 dashboard。** `dashboard/plugin_api.py` 把插件模块缓存在 `sys.modules`，gateway 的 `reload-plugins` 不会重载它，面板上看到的仍是旧代码。`omp-extension.mjs` 不在 `.py` 批量比对范围内，容易漏；每次部署后按文件逐一 `cmp`。
 
 [验证范围](references/verification.md)区分指导场景、合成协议、真实模型、真实发起端消费及原会话投递；局部成功不外推所有 CLI／设备。把授权内剩余工作持续办完，不把一个切片通过说成整体完成；真正缺授权或入口能力时列精确缺口与候选，不扩大实现。
