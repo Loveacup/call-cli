@@ -1,0 +1,10 @@
+{
+  "agents": {
+    "agy": { "runtime": "antigravity" },
+    "codex": { "runtime": "codex" },
+    "hermes": { "runtime": "hermes" },
+    "kiro": { "runtime": "kiro" },
+    "omp": { "runtime": "omp" },
+    "pi": { "runtime": "pi" }
+  }
+}
