@@ -8,7 +8,7 @@ esac
 evidence="$(cd "$evidence" && pwd)"
 package="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$evidence/bin" "$evidence/project"
-ln -s "$package/dist/src/cli.js" "$evidence/bin/call-cli"
+ln -s "${CALL_CLI_E2E_BINARY:-$package/dist/src/cli.js}" "$evidence/bin/call-cli"
 export PATH="$evidence/bin:$PATH"
 export CALL_CLI_DB="$evidence/state.sqlite3"
 export CALL_CLI_CONFIG_DIR="$evidence/config"
