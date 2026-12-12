@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { HOST_SESSION_VARS } from '../src/guard.js';
 import { Store } from '../src/store.js';
 import { runTask } from '../src/runner.js';
 import { Pulse } from '../src/pulse.js';
@@ -16,6 +19,37 @@ import type { ManagedRuntime, ManagedSession, OpenOptions } from '../src/runtime
 import type { Task, Tier } from '../src/types.js';
 
 const faultFixture = join(import.meta.dirname, '../../tests/acp-fault.fixture.mjs');
+const cliEntrypoint = join(import.meta.dirname, '../src/cli.js');
+
+function shellQuote(value: string): string {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+function assertProcessGone(pid: number, label: string): void {
+  assert.throws(
+    () => {
+      process.kill(pid, 0);
+    },
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'ESRCH',
+    label + ' (pid ' + String(pid) + ') must be dead with ESRCH',
+  );
+}
+
+async function runCli(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const child = spawn(process.execPath, [cliEntrypoint, ...args], {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', chunk => { stdout += String(chunk); });
+  child.stderr.on('data', chunk => { stderr += String(chunk); });
+  const [code] = await once(child, 'close') as [number | null];
+  return { code, stdout, stderr };
+}
 
 function isAlive(pid: number): boolean {
   try {
@@ -318,4 +352,127 @@ test('P2-2 & P2-3: pending question without trailing newline is detected on turn
   const report = store.release(finished.id, row => closeReport(store, row));
   assert.equal(report.status, 'failed');
   assert.match(report.error ?? '', /question_wait_expired/);
+});
+
+test('P1-new: independent __runner completes SIGTERM->SIGKILL escalation for detached SIGTERM-ignoring grandchild', {
+  skip: process.platform === 'win32',
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'call-cli-e2e-detached-'));
+  const cwd = join(dir, 'project');
+  const binDir = join(dir, 'bin');
+  const cfgDir = join(dir, 'config');
+  const dbPath = join(dir, 'state.sqlite3');
+  const stateFile = join(dir, 'detached-grandchild.json');
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(cfgDir, { recursive: true });
+
+  const shimPath = join(binDir, 'hermes');
+  writeFileSync(shimPath, [
+    '#!/bin/sh',
+    'if [ "$1" = "--version" ]; then',
+    '  echo "hermes 1.0.0"',
+    '  exit 0',
+    'fi',
+    'exec ' + [process.execPath, faultFixture, 'detached-grandchild', stateFile].map(shellQuote).join(' '),
+    '',
+  ].join('\n'));
+  chmodSync(shimPath, 0o755);
+
+  const cleanEnv: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !HOST_SESSION_VARS.test(name) && !name.startsWith('CALL_CLI_')),
+  );
+  cleanEnv.PATH = binDir + delimiter + (cleanEnv.PATH ?? '');
+  cleanEnv.HOME = dir;
+  cleanEnv.CALL_CLI_DB = dbPath;
+  cleanEnv.CALL_CLI_CONFIG_DIR = cfgDir;
+
+  let runnerPid: number | undefined;
+  let store: Store | undefined;
+  try {
+    const started = await runCli(
+      ['start', 'work', cwd, 'Run detached grandchild E2E', '--to', 'hermes', '--allow-dirty', '--json'],
+      cleanEnv,
+    );
+    assert.equal(started.code, 0, 'cli start failed: ' + started.stderr + ' ' + started.stdout);
+    const launch = JSON.parse(started.stdout) as { task_id: string; runner_pid: number };
+    assert.ok(launch.task_id, 'task_id should be returned');
+    assert.ok(launch.runner_pid > 1, 'runner_pid should be returned');
+    runnerPid = launch.runner_pid;
+
+    // Wait for the independent detached __runner process to finish and exit on its own.
+    const waitDeadline = Date.now() + 12_000;
+    while (Date.now() < waitDeadline && isAlive(runnerPid)) {
+      await delay(40);
+    }
+    assert.equal(isAlive(runnerPid), false, 'independent __runner should exit after Wire.close() finishes');
+
+    const { rootPid, grandchildPid } = readRecordedPids(stateFile);
+    assert.ok(rootPid && rootPid > 1, 'fixture root pid must be recorded');
+    assert.ok(grandchildPid && grandchildPid > 1, 'detached grandchild pid must be recorded');
+    assertProcessGone(rootPid, 'fixture root process');
+    assertProcessGone(grandchildPid, 'detached SIGTERM-ignoring grandchild process');
+
+    store = new Store(dbPath);
+    const persisted = store.task(launch.task_id);
+    assert.equal(persisted.status, 'completed', 'task must not stay stuck in running');
+    assert.equal(persisted.shutdown_confirmed, 1, 'shutdown_confirmed must be 1');
+    assert.match(persisted.response ?? '', /detached grandchild spawned/);
+
+    const closed = await runCli(['close', launch.task_id, '--json'], cleanEnv);
+    assert.equal(closed.code, 0, 'cli close failed: ' + closed.stderr + ' ' + closed.stdout);
+    const closeResult = JSON.parse(closed.stdout) as { status: string; guard: { shutdown_confirmed: boolean } };
+    assert.equal(closeResult.status, 'completed');
+    assert.equal(closeResult.guard.shutdown_confirmed, true);
+
+    const writerCount = Number(store.db.prepare('SELECT COUNT(*) AS count FROM writers').get()?.count ?? -1);
+    assert.equal(writerCount, 0, 'writers lock table must be empty after close');
+  } finally {
+    const { rootPid, grandchildPid } = readRecordedPids(stateFile);
+    forceKill(grandchildPid);
+    forceKill(rootPid);
+    forceKill(runnerPid);
+    store?.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P2-new: final workspace.close() reconcile emits cwd_write before stopping blocks observe', async t => {
+  const { cwd, store } = sandbox(t);
+  let capturedObserve: OpenOptions['observe'] | undefined;
+  const member = memberForSession('late-write-member', 'T1_live_steer', async options => {
+    capturedObserve = options.observe;
+    return {
+      id: 'late-write-session',
+      tier: 'T1_live_steer',
+      models: [],
+      async prompt() {
+        // Write right before prompt settles so neither fs.watch debounce (70ms) nor periodic sample (1500ms) fires first.
+        writeFileSync(join(cwd, 'late-write.txt'), 'written-right-before-exit');
+        options.observe({ kind: 'text_delta', ts: Date.now(), text: 'wrote late file' });
+        options.observe({ kind: 'turn_done', ts: Date.now(), text: 'end_turn' });
+      },
+      async deliver() { return { landed: 'rejected', reason: 'not used' }; },
+      async abort() {},
+      async dispose() {},
+    };
+  });
+
+  const task = createAdoptedTask(store, cwd, 'T1_live_steer', 'write');
+  const finished = await runTask(store, task, process.env, false, undefined, {
+    registry: { get: () => member },
+  });
+
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.shutdown_confirmed, 1);
+  const events = store.events(task.id);
+  assert.ok(
+    events.some(row => row.event.kind === 'cwd_write' && row.event.target === 'late-write.txt'),
+    'final workspace.close() reconcile must persist cwd_write for late-write.txt',
+  );
+
+  // Confirm stopping is set after workspace.close(), so stray post-finish observations are ignored.
+  const countBefore = store.events(task.id).length;
+  capturedObserve?.({ kind: 'cwd_write', ts: Date.now(), target: 'stray-after-close.txt' });
+  assert.equal(store.events(task.id).length, countBefore);
 });

@@ -225,9 +225,17 @@ export class Wire {
       if (remaining <= 0) break;
       const step = Math.min(pollMs, remaining);
       if (this.child.exitCode === null && this.child.signalCode === null) {
-        await Promise.race([this.exited, delay(step, undefined, { ref: false })]);
+        const timer = new AbortController();
+        try {
+          await Promise.race([
+            this.exited,
+            delay(step, undefined, { signal: timer.signal }).catch(() => undefined),
+          ]);
+        } finally {
+          timer.abort();
+        }
       } else {
-        await delay(step, undefined, { ref: false });
+        await delay(step);
       }
       if (this.isTreeExited(rootPid, tracked)) return true;
     }

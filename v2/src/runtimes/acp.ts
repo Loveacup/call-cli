@@ -272,7 +272,16 @@ export class AcpSession implements ManagedSession {
     if (!active) return;
     this.abortedTurn = active;
     this.wire.notify('session/cancel', { sessionId: this.id });
-    const ends = await Promise.race([active.then(() => true, () => true), delay(this.abortTimeoutMs(), false, { ref: false })]);
+    const timer = new AbortController();
+    let ends: boolean;
+    try {
+      ends = await Promise.race([
+        active.then(() => true, () => true),
+        delay(this.abortTimeoutMs(), false, { signal: timer.signal }).catch(() => false),
+      ]);
+    } finally {
+      timer.abort();
+    }
     if (!ends) throw new CliError('ACP cancellation was not observed');
   }
 

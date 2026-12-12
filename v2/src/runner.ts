@@ -44,6 +44,7 @@ export async function runTask(
   let status: Status = 'completed';
   let failure: string | null = null;
   let output = '';
+  let closing = false;
   let stopping = false;
   let shutdownConfirmed = true;
   let questionWaitExpired = false;
@@ -105,7 +106,7 @@ export async function runTask(
 
   const maybeDone = () => {
     clearTimeout(questionPoll);
-    if (!initialSettled || commandRunning || stopping) return;
+    if (!initialSettled || commandRunning || closing) return;
     const pendingQuestions = pulse.questionIds();
     if (background && pendingQuestions.length) {
       const remaining = questionWaitUntil - Date.now();
@@ -152,7 +153,7 @@ export async function runTask(
         if (t2) {
           generation = previousGeneration;
           if (initialPromptDone) {
-            if (hasInitialPromptError && !stopping) fail(initialPromptError);
+            if (hasInitialPromptError && !closing) fail(initialPromptError);
             else if (!hasInitialPromptError) {
               initialSettled = true;
               questionWaitUntil = Date.now() + questionWaitMs;
@@ -171,7 +172,7 @@ export async function runTask(
   };
 
   const check = () => {
-    if (stopping) return;
+    if (closing) return;
     try {
       const now = store.task(task.id);
       if (now.close_requested) {
@@ -226,7 +227,7 @@ export async function runTask(
       mode: task.mode ?? undefined, resume, observe,
     });
     void opening.catch(() => { shutdownConfirmed = true; });
-    void opening.then(active => { if (stopping) return active.dispose(); }, () => undefined).catch(() => undefined);
+    void opening.then(active => { if (closing) return active.dispose(); }, () => undefined).catch(() => undefined);
     session = await Promise.race([opening, done.promise.then(() => undefined)]);
     if (session && status === 'completed') {
       store.setSession(task, session.id, task.tier === 'T3_oneshot' ? task.tier : session.tier);
@@ -244,7 +245,7 @@ export async function runTask(
         initialPromptDone = true;
         hasInitialPromptError = true;
         initialPromptError = error;
-        if (turnGeneration === generation && !stopping) fail(error);
+        if (turnGeneration === generation && !closing) fail(error);
       });
       check();
       await done.promise;
@@ -252,7 +253,7 @@ export async function runTask(
   } catch (error) {
     fail(error);
   } finally {
-    stopping = true;
+    closing = true;
     clearInterval(poll);
     clearTimeout(deadline);
     clearTimeout(questionPoll);
@@ -270,10 +271,16 @@ export async function runTask(
         recordCleanupError(error);
       }
       if (commandWork) {
+        const commandWait = new AbortController();
         try {
-          await Promise.race([commandWork, delay(2500, undefined, { ref: false })]);
+          await Promise.race([
+            commandWork,
+            delay(2500, undefined, { signal: commandWait.signal }).catch(() => undefined),
+          ]);
         } catch (error) {
           recordCleanupError(error);
+        } finally {
+          commandWait.abort();
         }
       }
     } finally {
@@ -287,7 +294,11 @@ export async function runTask(
       }
     }
     if (!session) await delay(0);
-    workspace?.close();
+    try {
+      workspace?.close();
+    } finally {
+      stopping = true;
+    }
     const tail = redactor.end();
     if (tail) {
       const ts = Date.now();

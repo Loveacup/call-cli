@@ -65,7 +65,17 @@ export async function openOmpRpc(options: OpenOptions): Promise<ManagedSession> 
       const current = active.promise;
       abortedTurn = current;
       await wire.omp('abort');
-      if (!await Promise.race([current.then(() => true, () => true), delay(8000, false, { ref: false })])) {
+      const timer = new AbortController();
+      let ends: boolean;
+      try {
+        ends = await Promise.race([
+          current.then(() => true, () => true),
+          delay(8000, false, { signal: timer.signal }).catch(() => false),
+        ]);
+      } finally {
+        timer.abort();
+      }
+      if (!ends) {
         throw new CliError('OMP RPC cancellation was not observed');
       }
     };

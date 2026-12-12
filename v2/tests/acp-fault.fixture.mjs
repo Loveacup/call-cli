@@ -25,15 +25,17 @@ function recordState(data) {
 let grandchildPid = null;
 let promptId = null;
 
-function spawnGrandchild(ignoreSigterm) {
+function spawnGrandchild(ignoreSigterm, detached = false) {
   const script = [
     ignoreSigterm ? "process.on('SIGTERM', () => {});" : '',
     'setInterval(() => {}, 1000);',
     'setTimeout(() => process.exit(0), 30000);',
   ].join(' ');
   const child = spawn(process.execPath, ['-e', script], {
+    detached,
     stdio: 'ignore',
   });
+  if (detached) child.unref();
   grandchildPid = child.pid ?? null;
   recordState({ rootPid: process.pid, grandchildPid });
 }
@@ -41,6 +43,10 @@ function spawnGrandchild(ignoreSigterm) {
 if (mode === 'ignore-cancel') {
   recordState({ rootPid: process.pid });
 }
+
+lines.on('close', () => {
+  if (mode === 'detached-grandchild') process.exit(0);
+});
 
 lines.on('line', line => {
   let request;
@@ -62,6 +68,9 @@ lines.on('line', line => {
       });
       break;
     case 'session/new':
+      if (mode === 'detached-grandchild') {
+        spawnGrandchild(true, true);
+      }
       reply({ sessionId: id });
       break;
     case 'session/prompt':
@@ -69,6 +78,9 @@ lines.on('line', line => {
       if (mode === 'grandchild') {
         spawnGrandchild(true);
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'grandchild spawned' } });
+        reply({ stopReason: 'end_turn' });
+      } else if (mode === 'detached-grandchild') {
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'detached grandchild spawned' } });
         reply({ stopReason: 'end_turn' });
       } else if (mode === 'ignore-cancel') {
         spawnGrandchild(false);
