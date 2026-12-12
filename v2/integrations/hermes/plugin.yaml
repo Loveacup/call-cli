@@ -1,5 +1,5 @@
 name: call-cli
-version: 2.0.0
+version: 2.0.1
 description: Hermes tool for the installed call-cli v2 executable.
 author: AlexCai and Hermes
 license: MIT
