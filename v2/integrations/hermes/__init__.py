@@ -31,6 +31,20 @@ SCHEMA = {"name": "call_cli", "description": DESCRIPTION, "parameters": {
 }}
 
 
+STDERR_LIMIT = 800
+
+
+def _stderr_summary(text):
+    if not text:
+        return ""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    cleaned = text.strip()
+    if len(cleaned) <= STDERR_LIMIT:
+        return cleaned
+    return cleaned[: STDERR_LIMIT - 3] + "..."
+
+
 def handle(args, **_):
     try:
         action = args["action"]
@@ -52,12 +66,38 @@ def handle(args, **_):
             [str(shim), action, "--json", *options, "--", *positional],
             capture_output=True, text=True, timeout=3650, check=False,
         )
-        payload = json.loads(result.stdout)
-        return json.dumps({"ok": result.returncode == 0, "exit_code": result.returncode,
-                           "result": payload}, ensure_ascii=False)
+        stderr_summary = _stderr_summary(result.stderr)
+        try:
+            payload = json.loads(result.stdout)
+        except json.JSONDecodeError as error:
+            response = {
+                "ok": False,
+                "error": "call-cli v2 returned invalid JSON",
+                "error_type": type(error).__name__,
+                "exit_code": result.returncode,
+                "returncode": result.returncode,
+                "stderr": stderr_summary,
+            }
+            return json.dumps(response, ensure_ascii=False)
+        response = {
+            "ok": result.returncode == 0,
+            "exit_code": result.returncode,
+            "result": payload,
+        }
+        if result.returncode != 0:
+            response["returncode"] = result.returncode
+            if stderr_summary:
+                response["stderr"] = stderr_summary
+        return json.dumps(response, ensure_ascii=False)
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
-        return json.dumps({"ok": False, "error": "call-cli v2 invocation failed",
-                           "error_type": type(error).__name__})
+        response = {
+            "ok": False,
+            "error": "call-cli v2 invocation failed",
+            "error_type": type(error).__name__,
+        }
+        if isinstance(error, subprocess.TimeoutExpired) and error.stderr:
+            response["stderr"] = _stderr_summary(error.stderr)
+        return json.dumps(response, ensure_ascii=False)
 
 
 def register(ctx):

@@ -7,6 +7,7 @@ import { Wire } from './wire.js';
 export async function openOmpRpc(options: OpenOptions): Promise<ManagedSession> {
   const inputs = new Map<string, string>();
   let active: ReturnType<typeof Promise.withResolvers<void>> | null = null;
+  let abortedTurn: Promise<void> | null = null;
   let closing = false;
   const emit = (event: Omit<RuntimeEvent, 'ts'>) => options.observe({ ...event, ts: Date.now() });
   const wire = new Wire('omp', ['--mode', 'rpc'], options.cwd, options.env, event => {
@@ -62,6 +63,7 @@ export async function openOmpRpc(options: OpenOptions): Promise<ManagedSession> 
     const abort = async () => {
       if (!active) return;
       const current = active.promise;
+      abortedTurn = current;
       await wire.omp('abort');
       if (!await Promise.race([current.then(() => true, () => true), delay(8000, false, { ref: false })])) {
         throw new CliError('OMP RPC cancellation was not observed');
@@ -90,7 +92,7 @@ export async function openOmpRpc(options: OpenOptions): Promise<ManagedSession> 
       async dispose() {
         closing = true;
         try {
-          await abort();
+          if (active && abortedTurn !== active.promise) await abort().catch(() => undefined);
         } finally {
           await wire.close();
         }

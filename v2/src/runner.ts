@@ -12,23 +12,46 @@ import type { Command, RuntimeEvent, Task } from './types.js';
 
 type Status = 'completed' | 'failed' | 'abandoned';
 
+export interface RunTaskOptions {
+  registry?: Pick<Registry, 'get'>;
+  questionWaitMs?: number;
+  deadlineMs?: number;
+}
+
 function cooldownPeriod(): number {
   const value = Number(process.env.CALL_CLI_COOLDOWN_SECONDS ?? 180);
   return Number.isFinite(value) && value >= 0 && value <= 3600 ? value * 1000 : 180000;
 }
 
-export async function runTask(store: Store, reserved: Task, env: NodeJS.ProcessEnv, background: boolean, resume?: string) {
+function questionWaitPeriod(env: NodeJS.ProcessEnv, override?: number): number {
+  const value = override ?? (env.CALL_CLI_QUESTION_WAIT_MS !== undefined ? Number(env.CALL_CLI_QUESTION_WAIT_MS) : 180_000);
+  return Number.isFinite(value) && value >= 0 && value <= 3_600_000 ? value : 180_000;
+}
+
+export async function runTask(
+  store: Store,
+  reserved: Task,
+  env: NodeJS.ProcessEnv,
+  background: boolean,
+  resume?: string,
+  options: RunTaskOptions = {},
+) {
   let task = reserved;
   const pulse = new Pulse(task.created_at);
-  const registry = new Registry();
+  const registry = options.registry ?? new Registry();
+  const questionWaitMs = questionWaitPeriod(env, options.questionWaitMs);
   let session: ManagedSession | undefined;
   let status: Status = 'completed';
   let failure: string | null = null;
   let output = '';
   let stopping = false;
   let shutdownConfirmed = true;
+  let questionWaitExpired = false;
   let generation = 0;
   let initialSettled = false;
+  let initialPromptDone = false;
+  let hasInitialPromptError = false;
+  let initialPromptError: unknown;
   let commandRunning = false;
   let questionWaitUntil = 0;
   let workspace: WorkspaceMonitor | undefined;
@@ -60,17 +83,38 @@ export async function runTask(store: Store, reserved: Task, env: NodeJS.ProcessE
         store.settle(task, command.id, 'observed_delivered', null, seq)) pending.delete(command.id);
   };
 
+  const formatError = (error: unknown) =>
+    redact(error instanceof Error ? error.message : String(error)).slice(0, 900);
+
+  const appendError = (error: unknown) => {
+    const message = formatError(error);
+    if (!message) return;
+    failure = failure ? (failure + '; ' + message).slice(0, 900) : message;
+  };
+
   const fail = (error: unknown) => {
+    if (status === 'abandoned') {
+      appendError(error);
+      done.resolve();
+      return;
+    }
     status = 'failed';
-    failure = redact(error instanceof Error ? error.message : String(error)).slice(0, 900);
+    appendError(error);
     done.resolve();
   };
 
   const maybeDone = () => {
     clearTimeout(questionPoll);
     if (!initialSettled || commandRunning || stopping) return;
-    if (background && pulse.questionIds().length && Date.now() < questionWaitUntil) {
-      questionPoll = setTimeout(maybeDone, questionWaitUntil - Date.now());
+    const pendingQuestions = pulse.questionIds();
+    if (background && pendingQuestions.length) {
+      const remaining = questionWaitUntil - Date.now();
+      if (remaining > 0) {
+        questionPoll = setTimeout(maybeDone, remaining);
+        return;
+      }
+      questionWaitExpired = true;
+      fail(new Error('question_wait_expired: unanswered pending question(s): ' + pendingQuestions.join(', ')));
       return;
     }
     done.resolve();
@@ -92,9 +136,11 @@ export async function runTask(store: Store, reserved: Task, env: NodeJS.ProcessE
       if (initialSettled && command.kind !== 'steer') {
         task = store.nextTurn(task, 'continuation');
         await active.prompt(command.body, command.id);
+        questionWaitUntil = Date.now() + questionWaitMs;
         return;
       }
       const t2 = active.tier === 'T2_cancel_resume' && command.kind !== 'steer';
+      const previousGeneration = generation;
       if (t2) {
         generation++;
         task = store.nextTurn(task, 'cancel_and_resume');
@@ -103,8 +149,20 @@ export async function runTask(store: Store, reserved: Task, env: NodeJS.ProcessE
       if (result.landed === 'rejected') {
         store.settle(task, command.id, 'rejected', redact(result.reason ?? 'Native refusal'));
         pending.delete(command.id);
+        if (t2) {
+          generation = previousGeneration;
+          if (initialPromptDone) {
+            if (hasInitialPromptError && !stopping) fail(initialPromptError);
+            else if (!hasInitialPromptError) {
+              initialSettled = true;
+              questionWaitUntil = Date.now() + questionWaitMs;
+            }
+          }
+        }
+      } else if (t2) {
+        initialSettled = true;
+        questionWaitUntil = Date.now() + questionWaitMs;
       }
-      if (t2) initialSettled = true;
     } catch (error) {
       store.settle(task, command.id, 'unsent', redact(error instanceof Error ? error.message : String(error)));
       pending.delete(command.id);
@@ -143,7 +201,8 @@ export async function runTask(store: Store, reserved: Task, env: NodeJS.ProcessE
   process.on('SIGINT', onSignal);
 
   try {
-    deadline = setTimeout(() => fail(new Error('Task exceeded its execution deadline')), background ? 900_000 : 290_000);
+    deadline = setTimeout(() => fail(new Error('Task exceeded its execution deadline')),
+      options.deadlineMs ?? (background ? 900_000 : 290_000));
     const member = registry.get(task.member);
     const secrets = new SecretStore().inject({ ...env, CALL_CLI_ACCESS: task.access }, member.refs);
     const values = Object.keys(member.refs).flatMap(name => secrets[name] ? [secrets[name]] : []).sort((a, b) => b.length - a.length);
@@ -174,32 +233,58 @@ export async function runTask(store: Store, reserved: Task, env: NodeJS.ProcessE
       observe({ kind: 'runtime_ready', ts: Date.now() });
       const turnGeneration = generation;
       void session.prompt(task.prompt, attempt).then(() => {
+        initialPromptDone = true;
         if (turnGeneration === generation) {
           initialSettled = true;
-          questionWaitUntil = Date.now() + 180000;
+          questionWaitUntil = Date.now() + questionWaitMs;
           check();
           maybeDone();
         }
-      }, error => { if (turnGeneration === generation && !stopping) fail(error); });
+      }, error => {
+        initialPromptDone = true;
+        hasInitialPromptError = true;
+        initialPromptError = error;
+        if (turnGeneration === generation && !stopping) fail(error);
+      });
       check();
       await done.promise;
     }
   } catch (error) {
     fail(error);
   } finally {
+    stopping = true;
     clearInterval(poll);
     clearTimeout(deadline);
     clearTimeout(questionPoll);
     changes?.close();
     process.off('SIGTERM', onSignal);
     process.off('SIGINT', onSignal);
+    const recordCleanupError = (error: unknown) => {
+      if ((status as Status) === 'abandoned') appendError(error);
+      else fail(error);
+    };
     try {
-      if (session && status !== 'completed') await session.abort();
-      if (commandWork) await Promise.race([commandWork, delay(2500, undefined, { ref: false })]);
-      await session?.dispose();
-      if (session) shutdownConfirmed = true;
-    } catch (error) {
-      fail(error);
+      try {
+        if (session && (status as Status) !== 'completed') await session.abort();
+      } catch (error) {
+        recordCleanupError(error);
+      }
+      if (commandWork) {
+        try {
+          await Promise.race([commandWork, delay(2500, undefined, { ref: false })]);
+        } catch (error) {
+          recordCleanupError(error);
+        }
+      }
+    } finally {
+      if (session) {
+        try {
+          await session.dispose();
+          shutdownConfirmed = true;
+        } catch (error) {
+          recordCleanupError(error);
+        }
+      }
     }
     if (!session) await delay(0);
     workspace?.close();
@@ -209,8 +294,9 @@ export async function runTask(store: Store, reserved: Task, env: NodeJS.ProcessE
       store.event(task, { kind: 'text_delta', ts, text: tail });
       output += tail;
     }
-    stopping = true;
-    if ((status as Status) === 'failed') store.recordFailure(key, cooldownPeriod());
+    if ((status as Status) === 'failed' && !(questionWaitExpired && shutdownConfirmed)) {
+      store.recordFailure(key, cooldownPeriod());
+    }
     if (status === 'completed') store.clearFailure(key, task.created_at);
     store.finish(task, status, output, failure, shutdownConfirmed);
   }

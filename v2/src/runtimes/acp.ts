@@ -5,7 +5,7 @@ import { CliError } from '../guard.js';
 import type { RuntimeEvent, Tier } from '../types.js';
 import { asList, asObject, asString, type Delivery, type Installation, type ManagedRuntime,
   type ManagedSession, type ModelChoice, type OpenOptions } from './types.js';
-import { Wire } from './wire.js';
+import { Wire, type WireOptions } from './wire.js';
 
 const exec = promisify(execFile);
 export async function executable(binary: string, env: NodeJS.ProcessEnv): Promise<Installation> {
@@ -29,6 +29,8 @@ export interface AcpProfile {
   transcript?: (session: AcpSession) => () => void;
   configViaArgs?: boolean;
   fallback?: (options: OpenOptions) => Promise<ManagedSession>;
+  abortTimeoutMs?: number;
+  wireOptions?: WireOptions;
 }
 
 function choices(values: unknown): Record<string, unknown>[] {
@@ -67,6 +69,7 @@ export class AcpSession implements ManagedSession {
   private closeSupported = false;
   private canObserve = false;
   private current: Promise<void> | null = null;
+  private abortedTurn: Promise<void> | null = null;
   private readonly activeInputs = new Map<string, string>();
   private readonly chunks = new Map<string, string>();
   private transcriptCleanup?: () => void;
@@ -82,7 +85,7 @@ export class AcpSession implements ManagedSession {
   constructor(readonly profile: AcpProfile, readonly options: OpenOptions, argv: string[]) {
     this.tier = profile.tier;
     this.wire = new Wire(profile.binary, argv, options.cwd, options.env, frame => this.receive(frame),
-      () => { if (!this.closing) this.emit({ kind: 'transport_exit' }); });
+      () => { if (!this.closing) this.emit({ kind: 'transport_exit' }); }, profile.wireOptions);
   }
 
   private emit(event: Omit<RuntimeEvent, 'ts'>): void {
@@ -259,11 +262,17 @@ export class AcpSession implements ManagedSession {
     return { landed: 'prompted' };
   }
 
+  private abortTimeoutMs(): number {
+    const configured = this.profile.abortTimeoutMs ?? Number(this.options.env.CALL_CLI_ABORT_TIMEOUT_MS);
+    return Number.isFinite(configured) && configured > 0 && configured <= 60_000 ? configured : 8000;
+  }
+
   async abort(): Promise<void> {
     const active = this.current;
     if (!active) return;
+    this.abortedTurn = active;
     this.wire.notify('session/cancel', { sessionId: this.id });
-    const ends = await Promise.race([active.then(() => true, () => true), delay(8000, false, { ref: false })]);
+    const ends = await Promise.race([active.then(() => true, () => true), delay(this.abortTimeoutMs(), false, { ref: false })]);
     if (!ends) throw new CliError('ACP cancellation was not observed');
   }
 
@@ -271,8 +280,12 @@ export class AcpSession implements ManagedSession {
     this.closing = true;
     this.transcriptCleanup?.();
     try {
-      if (this.running) await this.abort();
-      if (this.id && this.closeSupported) await this.wire.rpc('session/close', { sessionId: this.id }, 2000).catch(() => undefined);
+      if (this.running && this.abortedTurn !== this.current) {
+        await this.abort().catch(() => undefined);
+      }
+      if (this.id && this.closeSupported && !this.running) {
+        await this.wire.rpc('session/close', { sessionId: this.id }, 2000).catch(() => undefined);
+      }
     } finally {
       await this.wire.close();
     }

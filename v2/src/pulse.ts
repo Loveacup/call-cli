@@ -17,6 +17,7 @@ export interface PulsePolicy {
 }
 
 const defaults: PulsePolicy = { churnCount: 8, churnMs: 90_000, stalledMs: 120_000, recentMs: 180_000 };
+const QUESTION_PATTERN = /^\s*CALLCLI_QUESTION(?:\s+([\w-]{1,32}))?\s*:\s*(.{1,280})/;
 const actions: Record<Shape, string> = {
   exploring: 'watch',
   progressing: 'watch',
@@ -94,6 +95,7 @@ export class Pulse {
         break;
       case 'turn_done':
         this.stage = event.text || 'Turn ended';
+        this.flushTail(seq);
         this.stack.length = 0;
         break;
       case 'usage_update':
@@ -160,13 +162,23 @@ export class Pulse {
     this.tail = (lines.pop() ?? '').slice(-2400);
     if (this.tail) lines.push(this.tail);
     for (const line of lines) {
-      const pending = /^\s*CALLCLI_QUESTION(?:\s+([\w-]{1,32}))?\s*:\s*(.{1,280})/.exec(line);
+      const pending = QUESTION_PATTERN.exec(line);
       if (pending && (line !== this.tail || pending[1])) {
         this.questions.set(pending[1] || 'q_' + seq, pending[2]);
         this.stage = 'Runtime asked a question';
       }
     }
     if (text.trim() && !this.questions.size) this.stage = 'Runtime is responding';
+  }
+
+  private flushTail(seq: number): void {
+    if (!this.tail) return;
+    const pending = QUESTION_PATTERN.exec(this.tail);
+    if (pending && !pending[1]) {
+      this.questions.set('q_' + seq, pending[2]);
+      this.stage = 'Runtime asked a question';
+    }
+    this.tail = '';
   }
 
   shape(now: number): Shape {
