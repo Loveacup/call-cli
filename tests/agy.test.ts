@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { AGY_SHORTHANDS, applyAgySwarmPrompt, resolveAgyTarget, stripLeadingSwarmToken } from '../src/agy.js';
-import { HOST_SESSION_VARS, isLocalHost, quoteCmdArg, SecretStore, spawnArgs } from '../src/guard.js';
+import { HOST_SESSION_VARS, isLocalHost, quoteCmdArg, resolveWindowsBinary, SecretStore, spawnArgs } from '../src/guard.js';
 import { closeReport } from '../src/ledger.js';
 import { Remote } from '../src/remote.js';
 import { compose, parseScene } from '../src/scenes.js';
@@ -506,4 +506,37 @@ test('2A-2: Windows launchers and spawnArgs quoting are present and free of pers
     },
   );
   assert.equal(row.agy_mode, 'single');
+});
+
+test('Windows CI fix: resolveWindowsBinary skips UNKNOWN/EACCES probes and continues scanning PATH', t => {
+  const dir = temp(t);
+  const brokenDir = join(dir, 'WindowsApps');
+  const deniedDir = join(dir, 'Denied');
+  const validDir = join(dir, 'Valid');
+  const expectedMatch = join(validDir, 'tool.CMD');
+  const env: NodeJS.ProcessEnv = {
+    PATH: [brokenDir, deniedDir, validDir].join(delimiter),
+    PATHEXT: '.COM;.EXE;.BAT;.CMD',
+  };
+
+  const seen: string[] = [];
+  const resolved = resolveWindowsBinary('tool', env, candidate => {
+    seen.push(candidate);
+    if (candidate.startsWith(brokenDir)) {
+      throw Object.assign(new Error('UNKNOWN: unknown error, stat'), { code: 'UNKNOWN', errno: -4094 });
+    }
+    if (candidate.startsWith(deniedDir)) {
+      throw Object.assign(new Error('EACCES: permission denied, stat'), { code: 'EACCES' });
+    }
+    return candidate === expectedMatch;
+  });
+
+  assert.equal(resolved, expectedMatch);
+  assert.ok(seen.some(p => p.startsWith(brokenDir)));
+  assert.ok(seen.some(p => p.startsWith(deniedDir)));
+
+  const fallback = resolveWindowsBinary('missing-tool', env, () => {
+    throw Object.assign(new Error('UNKNOWN: unknown error, stat'), { code: 'UNKNOWN', errno: -4094 });
+  });
+  assert.equal(fallback, 'missing-tool');
 });

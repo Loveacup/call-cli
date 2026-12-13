@@ -25,7 +25,11 @@ function envLookup(env: NodeJS.ProcessEnv, target: string): string | undefined {
   return key ? env[key] : undefined;
 }
 
-function resolveWindowsBinary(binary: string, env: NodeJS.ProcessEnv): string {
+export function resolveWindowsBinary(
+  binary: string,
+  env: NodeJS.ProcessEnv,
+  isFile: (candidate: string) => boolean = candidate => Boolean(statSync(candidate, { throwIfNoEntry: false })?.isFile()),
+): string {
   const pathext = (envLookup(env, 'PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
   const dirs = binary.includes('/') || binary.includes('\\')
     ? ['']
@@ -35,7 +39,11 @@ function resolveWindowsBinary(binary: string, env: NodeJS.ProcessEnv): string {
     const base = dir ? join(dir, binary) : binary;
     const candidates = hasExt ? [base] : [...pathext.map(ext => base + ext), base];
     for (const candidate of candidates) {
-      if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      try {
+        if (isFile(candidate)) return candidate;
+      } catch {
+        // Skip unreadable PATH entries or broken Windows App Execution Alias reparse points.
+      }
     }
   }
   return binary;
