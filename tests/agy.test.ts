@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { AGY_SHORTHANDS, applyAgySwarmPrompt, resolveAgyTarget, stripLeadingSwarmToken } from '../src/agy.js';
-import { HOST_SESSION_VARS, isLocalHost, SecretStore, spawnArgs } from '../src/guard.js';
+import { HOST_SESSION_VARS, isLocalHost, quoteCmdArg, SecretStore, spawnArgs } from '../src/guard.js';
 import { closeReport } from '../src/ledger.js';
 import { Remote } from '../src/remote.js';
 import { compose, parseScene } from '../src/scenes.js';
@@ -91,7 +91,20 @@ test('2A-1: resolveAgyTarget resolves all 11 shorthands (+s suffix), full models
     assert.throws(() => resolveAgyTarget('antigravity', short, 'swarm'), { exitCode: 2, message: /Conflicting AGY shorthand/ });
   }
 
-  for (const fullModel of ['gemini-pro-orchestrator-neon', 'claude-opus-5-5', 'gpt-5.4', 'o3-mini', 'o4-mini', 'custom-agy-model']) {
+  for (const fullModel of [
+    'gemini-pro-orchestrator-neon',
+    'claude-opus-5-5',
+    'gpt-5.4',
+    'o3-mini',
+    'o4-mini',
+    'o3',
+    '4o',
+    '4o-mini',
+    '4.1',
+    'oai-model',
+    'onyx',
+    'custom-agy-model',
+  ]) {
     assert.deepEqual(resolveAgyTarget('antigravity', fullModel, undefined), { model: fullModel, agyMode: null });
     assert.deepEqual(resolveAgyTarget('antigravity', fullModel, 'single'), { model: fullModel, agyMode: 'single' });
     assert.deepEqual(resolveAgyTarget('antigravity', fullModel, 'swarm'), { model: fullModel, agyMode: 'swarm' });
@@ -108,7 +121,7 @@ test('2A-1: resolveAgyTarget resolves all 11 shorthands (+s suffix), full models
   assert.throws(() => resolveAgyTarget('antigravity', null, 'multi'), { exitCode: 2, message: /Invalid --agy-mode/ });
   assert.throws(() => resolveAgyTarget('antigravity', null, ''), { exitCode: 2, message: /Invalid --agy-mode/ });
 
-  for (const malformed of ['onss', 'ocst', 'g4ht', 'oct', '4hs-high', '4x', 'g4x']) {
+  for (const malformed of ['onss', 'ocst', 'g4ht', 'oct', '4hs-high', 'ons-low', '4x', 'g4x']) {
     assert.throws(
       () => resolveAgyTarget('antigravity', malformed, undefined),
       { exitCode: 2, message: /Malformed AGY model shorthand.*oc\/oa\/on\/4c\/4a\/4h\/4n\/g4c\/g4a\/g4h\/g4n/ },
@@ -437,6 +450,13 @@ test('2A-2: Windows launchers and spawnArgs quoting are present and free of pers
   }
   const argsResult = spawnArgs('tool', ['--flag', 'two words']);
   assert.ok(Array.isArray(argsResult.args));
+  assert.equal(quoteCmdArg('%TEMP%').includes('"%TEMP%"'), false);
+  assert.match(quoteCmdArg('%TEMP%'), /"\^%"TEMP"\^%"/);
+  assert.match(quoteCmdArg('a%TEMP%b'), /"a"\^%"TEMP"\^%"b"/);
+  assert.equal(quoteCmdArg('a%TEMP%b').includes('%TEMP%'), false);
+  for (const badArg of ['bad\0arg', 'bad\rarg', 'bad\narg']) {
+    assert.throws(() => quoteCmdArg(badArg), { exitCode: 2, message: /forbidden control characters/ });
+  }
   const cwd = temp(t);
   const memStore = new Store(':memory:');
   t.after(() => memStore.dispose());

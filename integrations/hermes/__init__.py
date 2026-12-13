@@ -119,6 +119,10 @@ def _parse_sync_watch_timeout(raw):
     return min(value, float(SYNC_WATCH_MAX_SECONDS))
 
 
+def _join_command(argv):
+    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+
+
 def _dispatch_async_watch(ctx, command_str, workdir):
     if ctx is None or not hasattr(ctx, "dispatch_tool"):
         return {"started": False, "error": "Hermes dispatch context unavailable"}
@@ -176,7 +180,7 @@ def handle(args, ctx=None, **_):
             watch_options = ["--" + key.replace("_", "-") + "=" + _option_text(key, args[key]) for key in values if key in args]
             if "timeout" not in args:
                 watch_options.append("--timeout=3600")
-            watch_cmd = shlex.join([str(shim), "watch", "--json", *watch_options, "--", *positional])
+            watch_cmd = _join_command([str(shim), "watch", "--json", *watch_options, "--", *positional])
             workdir = args.get("cwd") or os.getcwd()
             watcher = _dispatch_async_watch(ctx, watch_cmd, workdir)
             response = {
@@ -233,7 +237,7 @@ def handle(args, ctx=None, **_):
         elif action == "start" and isinstance(payload, dict) and payload.get("task_id"):
             if args.get("async_watch", True) is True:
                 task_id = str(payload["task_id"])
-                watch_cmd = shlex.join([
+                watch_cmd = _join_command([
                     str(shim), "watch", task_id,
                     "--until", "question,churn,done", "--timeout", "3600", "--json",
                 ])

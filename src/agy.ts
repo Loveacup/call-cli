@@ -16,7 +16,7 @@ export const AGY_SHORTHANDS: Readonly<Record<string, string>> = {
 };
 
 const LEADING_SWARM = /^\/swarm(?:\s+|$)/i;
-const MALFORMED_SHORTHAND = /^(?:o[can]|g?4[a-z0-9._-])[a-z0-9._-]*$/i;
+const MALFORMED_SHORTHAND = /^(?:(?:o[can]|g?4[cahn])[st]{1,3}(?:-(?:low|medium|high|xhigh))?|(?:o[can]|g?4[cahn])-(?:low|medium|high|xhigh)|g?4[bdefgijklmpqrstuvwxyz])$/i;
 
 export function resolveAgyTarget(
   memberId: string,

@@ -41,9 +41,11 @@ function resolveWindowsBinary(binary: string, env: NodeJS.ProcessEnv): string {
   return binary;
 }
 
-function quoteCmdArg(value: string): string {
+export function quoteCmdArg(value: string): string {
+  if (/[\0\r\n]/.test(value)) throw new CliError('Command argument contains forbidden control characters');
   if (value.length > 0 && !/[\s"&|<>^()%]/.test(value)) return value;
-  return '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
+  const escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replaceAll('%', '"^%"');
+  return '"' + escaped + '"';
 }
 
 export function spawnArgs(

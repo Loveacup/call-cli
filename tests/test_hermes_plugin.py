@@ -302,6 +302,43 @@ class HermesPluginTest(unittest.TestCase):
         unsupported = json.loads(self.plugin.handle({"action": "pulse", "agy_mode": "swarm"}))
         self.assertFalse(unsupported["ok"])
 
+    def test_windows_nt_command_quoting_uses_double_quotes_for_spaced_paths(self):
+        class CaptureCtx:
+            def __init__(self):
+                self.calls = []
+
+            def dispatch_tool(self, name, params):
+                self.calls.append((name, params))
+                return {"pid": 99}
+
+        ctx = CaptureCtx()
+        spaced_home = Path("/tmp/Test User")
+        fake_start = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=json.dumps({"task_id": "cc_0123456789abcdef"}), stderr=""
+        )
+        with mock.patch.object(self.plugin.os, "name", "nt"), mock.patch.object(
+            self.plugin.Path, "home", return_value=spaced_home
+        ):
+            watch_res = json.loads(
+                self.plugin.handle({"action": "watch", "task_id": "cc_0123456789abcdef", "cwd": "/tmp/Work Dir"}, ctx=ctx)
+            )
+            with mock.patch.object(self.plugin.subprocess, "run", return_value=fake_start):
+                start_res = json.loads(
+                    self.plugin.handle(
+                        {"action": "start", "scene": "ask", "cwd": "/tmp/Work Dir", "prompt": "hi"},
+                        ctx=ctx,
+                    )
+                )
+
+        self.assertTrue(watch_res["ok"])
+        self.assertTrue(start_res["ok"])
+        self.assertEqual(len(ctx.calls), 2)
+        expected_shim = f'"{spaced_home / ".local/bin" / "call-cli-v2.cmd"}"'
+        for _, params in ctx.calls:
+            cmd = params["command"]
+            self.assertNotIn("'", cmd)
+            self.assertTrue(cmd.startswith(expected_shim), cmd)
+
 
 if __name__ == "__main__":
     unittest.main()
