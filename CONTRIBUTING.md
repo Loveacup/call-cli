@@ -1,41 +1,34 @@
 # Contributing
 
-Call CLI is intentionally small: a POSIX coordination core, existing ACPX/SSH transport, portable clients, an optional skill and an optional Hermes adapter. Prefer fixing a demonstrated gap over adding another service or control plane.
+`call-cli` v2.1 is a TypeScript / Node.js (>=24) cross-CLI coordination microkernel backed by SQLite (`node:sqlite`), ACP/OMP transports, and `@botiverse/oar`, plus a thin Python plugin wrapper for Hermes (`integrations/hermes/__init__.py`).
 
 ## Start with a bounded change
 
-Describe the goal, affected entry point and acceptance criteria. Keep new features separate from unrelated refactors, platform workarounds and dependency upgrades. A documentation or design discussion is not authorization to change an installed service or publish user data.
+Describe the goal, affected entry point, and acceptance criteria. Keep new features separate from unrelated refactors and dependency upgrades. Never modify live user installations or `~/.config/call-cli/` while developing or running tests; always isolate state with `CALL_CLI_DB` and `CALL_CLI_CONFIG_DIR`.
 
-For bug fixes, reproduce the observed failure first, add a regression that fails on the old code, then make the smallest sufficient change. Distinguish transport fixtures, real native queue-owner integration, live models and installed-entry verification.
+For bug fixes, write a failing regression test first, then apply the smallest sufficient change.
 
 ## Local checks
 
-The Python core uses the standard library. Use a private scratch directory for temporary files and keep `evidence/`, databases, logs and authentication outside commits.
+```sh
+npm ci
+npm run build
+npm run lint
+npm test
+python3 -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+Verify secret hygiene and clean diffs before submitting:
 
 ```sh
-python3 -B -m unittest discover -v
-node --test test_shared_prompt.cjs
-node --test test_codex_ssh.cjs
-node --check remote-client.cjs
+gitleaks dir . --redact --no-banner
 git diff --check
 ```
 
-The optional native integration creates and closes owned local ACPX sessions using a synthetic ACP endpoint; it makes no provider call. Unlike the offline checks above, `test_native_shared` and `test_native_skills` require `.hermes/cache/scratch` to exist under the test process's `HOME`. Use a disposable test `HOME`, not your active profile, and create that directory there before opting in:
+## Contracts to preserve
 
-```sh
-RUN_NATIVE_ACPX_TESTS=1 python3 -B -m unittest -v test_native_shared
-```
-
-Windows PowerShell client tests require Windows and a controlled fake SSH fixture; passing Node/Python tests does not certify them. Live model tests require explicit execution scope and existing authorized authentication. Close owned sessions and reconcile uncertain work before repeating a business request.
-
-## Preserve these contracts
-
-- New sessions only; no takeover of manual interactive sessions.
-- One lifecycle owner and writer per task/resource.
-- Exact client/task/question/command IDs and turn-guarded state changes.
-- Bounded wait, cursor-based events, and honest `busy/unknown` results.
-- Public Shared Runtime results for settlement; no internal version-hashed imports or broad error suppression.
-- Device-local authentication; no credentials or raw thought/protocol logs in task transport or commits.
-- No claim of cancellation, installed operation or end-to-end success without evidence for that exact scope.
-
-Include a concise summary of changed behavior, commands actually executed, their results, untested scope and compatibility impact. Do not present model-generated example output as observed execution. Public-readiness work and a repository visibility change are separate operations.
+- Fresh task isolation; no hijacking of manual interactive sessions.
+- SQLite `release_fences`, `turn_fences`, and single-writer locks (`writers`), audited on `close`.
+- Exact `--command-id` deduplication and `user_message`-verified delivery receipts (`observed_delivered`).
+- Fail-closed read-only / Orca boundaries (`authorize`, `isLocalHost`, explicit parameter validation).
+- Honest reporting: state exact commands executed, observed outputs, and remaining untested scope without extrapolation.

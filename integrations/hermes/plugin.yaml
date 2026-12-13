@@ -1,0 +1,13 @@
+name: call-cli
+version: 2.1.0
+description: Hermes tool for the installed call-cli v2 executable.
+author: AlexCai and Hermes
+license: MIT
+manifest_version: 2
+provides_tools:
+  - call_cli
+config_schema:
+  enabled:
+    type: bool
+    default: false
+    description: Enable this profile's call_cli tool.

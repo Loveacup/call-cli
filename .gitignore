@@ -1,9 +1,11 @@
+dist/
+node_modules/
+*.tsbuildinfo
 __pycache__/
 *.py[cod]
+*.pyc
 .pytest_cache/
 .DS_Store
-# Local task data, raw run records, and deployment receipts stay private.
-evidence/
 *.sqlite
 *.sqlite3
 *.sqlite3-*
@@ -13,8 +15,3 @@ evidence/
 .env
 .env.*
 !*.env.example
-runtime/
-# Project ACPX config can contain credentials and local execution commands.
-/.acpxrc.json
-# One-time private operator target binding; never a public fixture.
-release-policy.json
