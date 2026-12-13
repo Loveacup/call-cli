@@ -1,3 +1,4 @@
+import { isAbsolute, join, relative } from 'node:path';
 import type { Command, EventRow, Task } from './types.js';
 import type { Store } from './store.js';
 import { Pulse } from './pulse.js';
@@ -47,12 +48,22 @@ export function coordinationLedger(store: Store, task: Task) {
   };
 }
 
+function normalizeObservedTarget(target: string, taskCwd: string, gitRootDir: string | null | undefined): string {
+  if (!gitRootDir) return target;
+  const normalized = relative(gitRootDir, join(taskCwd, target)).replaceAll('\\', '/');
+  if (!normalized || isAbsolute(normalized) || normalized === '..' || normalized.startsWith('../')) {
+    return target;
+  }
+  return normalized;
+}
+
 export function closeReport(store: Store, task: Task, runtimeId?: string) {
   const before = JSON.parse(task.before) as Snapshot;
   const after = takeSnapshot(task.cwd);
   const guard = snapshotDiff(before, after, task.access === 'read', task.cwd);
+  const gitRootDir = before.git_root ?? after.git_root;
   const observed = store.events(task.id).flatMap(row => row.event.kind === 'cwd_write' && row.event.target
-    ? [row.event.target] : []);
+    ? [normalizeObservedTarget(row.event.target, task.cwd, gitRootDir)] : []);
   if (task.access === 'read') {
     guard.readonly_violation_files = [...new Set([...guard.readonly_violation_files, ...observed])].sort();
   }

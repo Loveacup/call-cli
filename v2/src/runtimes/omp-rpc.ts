@@ -103,8 +103,9 @@ export async function openOmpRpc(options: OpenOptions): Promise<ManagedSession> 
       async deliver(text, inputId, when): Promise<Delivery> {
         if (when === 'interrupt') {
           if (activePromise) await abort();
-          await session.prompt(text, inputId);
-          return { landed: 'prompted' };
+          const completion = session.prompt(text, inputId);
+          void completion.catch(() => undefined);
+          return { landed: 'prompted', completion };
         }
         if (!activePromise) return { landed: 'rejected', reason: 'No OMP RPC turn is active' };
         inputs.set(inputId, text);

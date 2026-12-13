@@ -67,10 +67,8 @@ export async function runTask(
   let shutdownConfirmed = true;
   let questionWaitExpired = false;
   let generation = 0;
-  let initialSettled = false;
-  let initialPromptDone = false;
-  let hasInitialPromptError = false;
-  let initialPromptError: unknown;
+  let turnSettled = false;
+  const turnOutcomes = new Map<number, { done: true; hasError: boolean; error?: unknown }>();
   let commandRunning = false;
   let questionWaitUntil = 0;
   let workspace: WorkspaceMonitor | undefined;
@@ -101,7 +99,18 @@ export async function runTask(
     if (seq === null) return;
     if (ACTIVITY_EVENTS.has(event.kind)) resetIdle();
     pulse.apply(event, seq);
-    if (event.kind === 'text_delta' && event.text && output.length < 512 * 1024) output += event.text;
+    if (event.kind === 'text_delta' && event.text && output.length < 512 * 1024) {
+      const remaining = 512 * 1024 - output.length;
+      if (event.text.length <= remaining) output += event.text;
+      else {
+        let end = remaining;
+        if (end > 0) {
+          const last = event.text.charCodeAt(end - 1);
+          if (last >= 0xd800 && last <= 0xdbff) end--;
+        }
+        output += event.text.slice(0, end);
+      }
+    }
     if (event.kind === 'user_message' && command &&
         store.settle(task, command.id, 'observed_delivered', null, seq)) pending.delete(command.id);
   };
@@ -135,7 +144,7 @@ export async function runTask(
 
   const maybeDone = () => {
     clearTimeout(questionPoll);
-    if (!initialSettled || commandRunning || closing) return;
+    if (!turnSettled || commandRunning || closing) return;
     const pendingQuestions = pulse.questionIds();
     if (background && pendingQuestions.length) {
       const remaining = questionWaitUntil - Date.now();
@@ -148,6 +157,40 @@ export async function runTask(
       return;
     }
     done.resolve();
+  };
+
+  const attachTurn = (myGen: number, turnPromise: Promise<void>, commandId?: string) => {
+    turnSettled = false;
+    void turnPromise.then(() => {
+      turnOutcomes.set(myGen, { done: true, hasError: false });
+      if (myGen === generation) {
+        turnSettled = true;
+        questionWaitUntil = Date.now() + questionWaitMs;
+        check();
+        maybeDone();
+      }
+    }, error => {
+      turnOutcomes.set(myGen, { done: true, hasError: true, error });
+      if (commandId && pending.has(commandId)) {
+        store.settle(task, commandId, 'unsent', formatError(error));
+        pending.delete(commandId);
+      }
+      if (myGen === generation && !closing && !store.task(task.id).close_requested) {
+        fail(error);
+      }
+    });
+  };
+
+  const restorePreviousTurn = (prevGen: number) => {
+    generation = prevGen;
+    const prior = turnOutcomes.get(prevGen);
+    if (!prior) return;
+    if (prior.hasError) {
+      if (!closing && !store.task(task.id).close_requested) fail(prior.error);
+    } else {
+      turnSettled = true;
+      questionWaitUntil = Date.now() + questionWaitMs;
+    }
   };
 
   const handle = async (command: Command) => {
@@ -167,34 +210,31 @@ export async function runTask(
         pending.delete(command.id);
         return;
       }
-      if (initialSettled && interrupts) {
+      if (turnSettled && interrupts) {
         task = store.nextTurn(task, 'continuation');
         generation++;
-        await active.prompt(command.body, command.id);
-        questionWaitUntil = Date.now() + questionWaitMs;
+        attachTurn(generation, active.prompt(command.body, command.id), command.id);
         return;
       }
       if (interrupts) {
         task = store.nextTurn(task, 'cancel_and_resume');
         generation++;
       }
+      const myGen = generation;
       const result = await active.deliver(command.body, command.id, command.kind === 'steer' ? 'now' : 'interrupt');
       if (result.landed === 'rejected') {
         store.settle(task, command.id, 'rejected', redact(result.reason ?? 'Native refusal'));
         pending.delete(command.id);
-        if (interrupts) {
-          generation = previousGeneration;
-          if (initialPromptDone) {
-            if (hasInitialPromptError && !closing) fail(initialPromptError);
-            else if (!hasInitialPromptError) {
-              initialSettled = true;
-              questionWaitUntil = Date.now() + questionWaitMs;
-            }
-          }
-        }
+        if (interrupts) restorePreviousTurn(previousGeneration);
       } else if (interrupts) {
-        initialSettled = true;
-        questionWaitUntil = Date.now() + questionWaitMs;
+        if (result.completion) {
+          attachTurn(myGen, result.completion, command.id);
+        } else if (result.landed === 'steered') {
+          restorePreviousTurn(previousGeneration);
+        } else {
+          turnSettled = true;
+          questionWaitUntil = Date.now() + questionWaitMs;
+        }
       }
     } catch (error) {
       store.settle(task, command.id, 'unsent', redact(error instanceof Error ? error.message : String(error)));
@@ -268,21 +308,7 @@ export async function runTask(
     if (session && status === 'completed') {
       store.setSession(task, session.id, task.tier === 'T3_oneshot' ? task.tier : session.tier);
       observe({ kind: 'runtime_ready', ts: Date.now() });
-      const turnGeneration = generation;
-      void session.prompt(task.prompt, attempt).then(() => {
-        initialPromptDone = true;
-        if (turnGeneration === generation) {
-          initialSettled = true;
-          questionWaitUntil = Date.now() + questionWaitMs;
-          check();
-          maybeDone();
-        }
-      }, error => {
-        initialPromptDone = true;
-        hasInitialPromptError = true;
-        initialPromptError = error;
-        if (turnGeneration === generation && !closing) fail(error);
-      });
+      attachTurn(generation, session.prompt(task.prompt, attempt));
       check();
       await done.promise;
     }

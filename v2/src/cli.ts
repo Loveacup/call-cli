@@ -17,7 +17,7 @@ import { runTask } from './runner.js';
 import { compose, scenes } from './scenes.js';
 import { collectGitDiff, takeSnapshot } from './snapshot.js';
 import { ownsProcess, Store } from './store.js';
-import type { CommandKind, Task } from './types.js';
+import type { CommandKind, EventRow, Task } from './types.js';
 import { parseSignals, waitForDatabase, watchTask } from './watch.js';
 
 const valueOptions = new Set(['bind', 'me', 'to', 'model', 'effort', 'diff', 'resume', 'remote', 'mode',
@@ -105,8 +105,8 @@ function parseTimeoutSeconds(raw: string, maxSeconds: number): number {
     throw new CliError('Invalid timeout (expected positive number <= ' + maxSeconds + 's)');
   }
   const value = Number(trimmed);
-  if (!Number.isFinite(value) || value <= 0 || value > maxSeconds) {
-    throw new CliError('Invalid timeout (expected positive number <= ' + maxSeconds + 's)');
+  if (!Number.isFinite(value) || value < 0.001 || value > maxSeconds) {
+    throw new CliError('Invalid timeout (expected 0.001..' + maxSeconds + 's)');
   }
   return value;
 }
@@ -201,7 +201,7 @@ async function launch(store: Store, registry: Registry, name: 'start' | 'cast', 
   const task = taskInput(args[2]);
   const maxSeconds = name === 'cast' ? 3600 : 86400;
   const timeoutSeconds = options.has('timeout') ? parseTimeoutSeconds(options.get('timeout')!, maxSeconds) : undefined;
-  const timeoutMs = timeoutSeconds !== undefined ? Math.round(timeoutSeconds * 1000) : undefined;
+  const timeoutMs = timeoutSeconds !== undefined ? Math.max(1, Math.round(timeoutSeconds * 1000)) : undefined;
   const remoteAlias = options.get('remote');
   if (remoteAlias) {
     const remote = new Remote(remoteAlias);
@@ -360,14 +360,60 @@ async function closeTask(store: Store, id: string, abandon: boolean) {
   return report;
 }
 
+const MAX_RESPONSE_CHARS = 512 * 1024;
+
+function sliceResponseBounded(text: string, limit = MAX_RESPONSE_CHARS): string {
+  if (text.length <= limit) return text;
+  let end = limit;
+  if (end > 0) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end--;
+  }
+  return text.slice(0, end);
+}
+
+function accumulateLiveResponse(rows: EventRow[]): { response: string; truncated: boolean } {
+  let response = '';
+  let truncated = false;
+  for (const row of rows) {
+    if (row.event.kind !== 'text_delta' || typeof row.event.text !== 'string') continue;
+    const chunk = row.event.text;
+    if (response.length >= MAX_RESPONSE_CHARS) {
+      if (chunk.length > 0) truncated = true;
+      continue;
+    }
+    const remaining = MAX_RESPONSE_CHARS - response.length;
+    if (chunk.length <= remaining) {
+      response += chunk;
+    } else {
+      response += sliceResponseBounded(chunk, remaining);
+      truncated = true;
+    }
+  }
+  return { response, truncated };
+}
+
 function showTask(store: Store, id: string) {
   const task = store.task(id);
   const rows = store.events(task.id);
   const pulse = foldPulse(task, rows);
-  const response = terminal(task)
-    ? task.response
-    : rows.flatMap(row => row.event.kind === 'text_delta' && typeof row.event.text === 'string'
-        ? [row.event.text] : []).join('');
+  let response: string | null;
+  let responseTruncated = false;
+  if (terminal(task)) {
+    if (typeof task.response === 'string' && task.response.length > MAX_RESPONSE_CHARS) {
+      response = sliceResponseBounded(task.response);
+      responseTruncated = true;
+    } else {
+      response = task.response;
+      responseTruncated = typeof task.response === 'string' &&
+        task.response.length >= MAX_RESPONSE_CHARS - 1 &&
+        accumulateLiveResponse(rows).truncated;
+    }
+  } else {
+    const live = accumulateLiveResponse(rows);
+    response = live.response;
+    responseTruncated = live.truncated;
+  }
   return {
     task_id: task.id,
     scene: task.scene,
@@ -392,6 +438,7 @@ function showTask(store: Store, id: string) {
     pulse: pulse.frame(task, 'pulse', Date.now()),
     ledger: coordinationLedger(store, task),
     response,
+    response_truncated: responseTruncated,
     error: task.error,
     native_id: task.native_id,
   };

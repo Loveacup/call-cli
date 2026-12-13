@@ -144,8 +144,21 @@ export function oarRuntime(runtime: Runtime): ManagedRuntime {
           const result = await session.deliver(text, when === 'interrupt'
             ? { when, inputId: uuid, maxWaitMs: 5000 } : { when, inputId: uuid });
           if (when === 'interrupt' && (result.landed === 'prompted' || result.landed === 'queued')) {
-            const end = await awaitTurnEnd(session, prior, uuid);
-            if (end.kind === 'failed') throw new CliError('OAR continuation failed: ' + end.failure);
+            let afterSeq = prior;
+            let waitId: string = uuid;
+            if (result.landed === 'prompted') {
+              afterSeq = result.result.seq;
+              const body = result.result.request.body;
+              if ('inputId' in body && typeof body.inputId === 'string') {
+                waitId = body.inputId;
+                inputs.set(waitId, inputId);
+              }
+            }
+            const completion = awaitTurnEnd(session, afterSeq, waitId).then(end => {
+              if (end.kind === 'failed') throw new CliError('OAR continuation failed: ' + end.failure);
+            });
+            void completion.catch(() => undefined);
+            return { landed: result.landed, completion };
           }
           return { landed: result.landed, reason: result.landed === 'rejected' ? result.reason : undefined };
         },

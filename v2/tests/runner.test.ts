@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
+import { scriptedRuntime } from '@botiverse/oar/testing';
 import { HOST_SESSION_VARS } from '../src/guard.js';
 import { Store } from '../src/store.js';
 import { runTask } from '../src/runner.js';
@@ -14,12 +15,16 @@ import { Pulse } from '../src/pulse.js';
 import { closeReport } from '../src/ledger.js';
 import { takeSnapshot } from '../src/snapshot.js';
 import { AcpSession, type AcpProfile } from '../src/runtimes/acp.js';
+import { oarRuntime } from '../src/runtimes/oar-adapter.js';
+import { ompProfile } from '../src/runtimes/omp.js';
+import { openOmpRpc } from '../src/runtimes/omp-rpc.js';
 import { Wire } from '../src/runtimes/wire.js';
 import type { Member } from '../src/registry.js';
 import type { ManagedRuntime, ManagedSession, OpenOptions } from '../src/runtimes/types.js';
 import type { Task, Tier } from '../src/types.js';
 
 const faultFixture = join(import.meta.dirname, '../../tests/acp-fault.fixture.mjs');
+const nativeFixture = join(import.meta.dirname, '../../tests/acp.fixture.mjs');
 const cliEntrypoint = join(import.meta.dirname, '../src/cli.js');
 
 function shellQuote(value: string): string {
@@ -788,4 +793,228 @@ rl.on('line', line => {
   assert.equal(show2Json.response, 'reply:R2');
   const close2 = await runCli(['close', id2, '--json'], cleanEnv);
   assert.equal(close2.code, 0);
+});
+
+test('P1: answer(q2), steer, and second intervene succeed during active continuation on ACP, omp-rpc, and OAR', async t => {
+  const { dir, cwd, store } = sandbox(t);
+
+  // 1. Mid-turn and post-turn continuation emitting CALLCLI_QUESTION q2 answered without commandRunning deadlock.
+  for (const kind of ['ask-wait:q2:Confirm mid-turn?', 'ask-done:q2:Confirm post-turn?']) {
+    const member = acpMember({ ...ompProfile, binary: process.execPath, transcript: undefined }, [nativeFixture, 'omp']);
+    const task = createAdoptedTask(store, cwd, 'T1_live_steer', 'read');
+    const running = runTask(store, task, process.env, true, undefined, {
+      registry: { get: () => member },
+      questionWaitMs: 300,
+      deadlineMs: 8000,
+    });
+    while (!store.events(task.id).some(row => row.event.kind === 'runtime_ready')) await delay(10);
+    store.accept('cmd_int_' + kind.slice(0, 8), task.id, 'intervene', kind, null, null);
+    while (!store.events(task.id).some(row => row.event.text?.includes('CALLCLI_QUESTION q2:'))) await delay(10);
+
+    store.accept('cmd_ans_' + kind.slice(0, 8), task.id, 'answer', 'finish:yes-confirmed', 'q2', null);
+    const finished = await running;
+    assert.equal(finished.status, 'completed');
+    assert.equal(store.command('cmd_ans_' + kind.slice(0, 8))?.status, 'observed_delivered');
+    assert.match(finished.response ?? '', /finish:yes-confirmed/);
+  }
+
+  // 2. Steer during active ACP continuation turn.
+  {
+    const member = acpMember({ ...ompProfile, binary: process.execPath, transcript: undefined }, [nativeFixture, 'omp']);
+    const task = createAdoptedTask(store, cwd, 'T1_live_steer', 'read');
+    const running = runTask(store, task, process.env, true, undefined, {
+      registry: { get: () => member },
+      deadlineMs: 8000,
+    });
+    while (!store.events(task.id).some(row => row.event.kind === 'runtime_ready')) await delay(10);
+    store.accept('cmd_acp_int1', task.id, 'intervene', 'stay-open-cont', null, null);
+    while (!store.events(task.id).some(row => row.event.kind === 'user_message' && row.event.input_id === 'cmd_acp_int1')) {
+      await delay(10);
+    }
+    store.accept('cmd_acp_steer', task.id, 'steer', 'finish-via-steer', null, null);
+    const finished = await running;
+    assert.equal(finished.status, 'completed');
+    assert.equal(store.command('cmd_acp_steer')?.status, 'observed_delivered');
+  }
+
+  // 3. Second intervene during active ACP continuation turn.
+  {
+    const member = acpMember({ ...ompProfile, binary: process.execPath, transcript: undefined }, [nativeFixture, 'omp']);
+    const task = createAdoptedTask(store, cwd, 'T1_live_steer', 'read');
+    const running = runTask(store, task, process.env, true, undefined, {
+      registry: { get: () => member },
+      deadlineMs: 8000,
+    });
+    while (!store.events(task.id).some(row => row.event.kind === 'runtime_ready')) await delay(10);
+    store.accept('cmd_acp_i1', task.id, 'intervene', 'hang-cont-1', null, null);
+    while (!store.events(task.id).some(row => row.event.kind === 'user_message' && row.event.input_id === 'cmd_acp_i1')) {
+      await delay(10);
+    }
+    store.accept('cmd_acp_i2', task.id, 'intervene', 'finish:second-intervene', null, null);
+    const finished = await running;
+    assert.equal(finished.status, 'completed');
+    assert.equal(finished.turn, 3);
+    assert.equal(store.command('cmd_acp_i2')?.status, 'observed_delivered');
+    assert.match(finished.response ?? '', /finish:second-intervene/);
+  }
+
+  // 4. Steer and second intervene during active omp-rpc continuation turn.
+  {
+    const binDir = join(dir, 'rpc-bin');
+    mkdirSync(binDir, { recursive: true });
+    const jsShim = join(binDir, 'omp-rpc-cont.mjs');
+    writeFileSync(jsShim, `
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+let active = false;
+rl.on('line', line => {
+  const req = JSON.parse(line);
+  if (req.type === 'get_state') {
+    console.log(JSON.stringify({ id: req.id, success: true, data: { sessionFile: '/tmp/cont.jsonl', model: { provider: 'p', id: 'm' }, thinkingLevels: [] } }));
+  } else if (req.type === 'prompt') {
+    active = true;
+    console.log(JSON.stringify({ id: req.id, success: true, data: {} }));
+    console.log(JSON.stringify({ type: 'message_start', message: { role: 'user', content: req.message } }));
+    if (req.message.startsWith('finish:')) {
+      active = false;
+      console.log(JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: req.message } }));
+      console.log(JSON.stringify({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'end_turn' }] }));
+    }
+  } else if (req.type === 'steer') {
+    console.log(JSON.stringify({ id: req.id, success: true, data: {} }));
+    console.log(JSON.stringify({ type: 'message_start', message: { role: 'user', content: req.message } }));
+    if (active && req.message === 'complete-via-steer') {
+      active = false;
+      console.log(JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'steered-rpc' } }));
+      console.log(JSON.stringify({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'end_turn' }] }));
+    }
+  } else if (req.type === 'abort') {
+    console.log(JSON.stringify({ id: req.id, success: true, data: {} }));
+    if (active) {
+      active = false;
+      console.log(JSON.stringify({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'aborted' }] }));
+    }
+  }
+});
+`);
+    const ompFake = join(binDir, 'omp');
+    writeFileSync(ompFake, '#!/bin/sh\nexec ' + shellQuote(process.execPath) + ' ' + shellQuote(jsShim) + ' "$@"\n');
+    chmodSync(ompFake, 0o755);
+
+    const rpcEnv = { ...process.env, PATH: binDir + delimiter + (process.env.PATH ?? '') };
+    const rpcMember = memberForSession('omp-rpc-cont', 'T1_live_steer', opts => openOmpRpc({ ...opts, env: rpcEnv }));
+
+    // 4a. Steer during active omp-rpc continuation.
+    const tSteer = createAdoptedTask(store, cwd, 'T1_live_steer', 'read');
+    const rSteer = runTask(store, tSteer, rpcEnv, true, undefined, {
+      registry: { get: () => rpcMember },
+      deadlineMs: 8000,
+    });
+    while (!store.events(tSteer.id).some(row => row.event.kind === 'runtime_ready')) await delay(10);
+    store.accept('cmd_rpc_i1', tSteer.id, 'intervene', 'hold-cont', null, null);
+    while (!store.events(tSteer.id).some(row => row.event.kind === 'user_message' && row.event.input_id === 'cmd_rpc_i1')) {
+      await delay(10);
+    }
+    store.accept('cmd_rpc_s1', tSteer.id, 'steer', 'complete-via-steer', null, null);
+    const fSteer = await rSteer;
+    assert.equal(fSteer.status, 'completed');
+    assert.equal(fSteer.response, 'steered-rpc');
+    assert.equal(store.command('cmd_rpc_s1')?.status, 'observed_delivered');
+
+    // 4b. Second intervene during active omp-rpc continuation.
+    const tInt2 = createAdoptedTask(store, cwd, 'T1_live_steer', 'read');
+    const rInt2 = runTask(store, tInt2, rpcEnv, true, undefined, {
+      registry: { get: () => rpcMember },
+      deadlineMs: 8000,
+    });
+    while (!store.events(tInt2.id).some(row => row.event.kind === 'runtime_ready')) await delay(10);
+    store.accept('cmd_rpc_a', tInt2.id, 'intervene', 'hold-cont-1', null, null);
+    while (!store.events(tInt2.id).some(row => row.event.kind === 'user_message' && row.event.input_id === 'cmd_rpc_a')) {
+      await delay(10);
+    }
+    store.accept('cmd_rpc_b', tInt2.id, 'intervene', 'finish:rpc-second-int', null, null);
+    const fInt2 = await rInt2;
+    assert.equal(fInt2.status, 'completed');
+    assert.equal(fInt2.turn, 3);
+    assert.equal(fInt2.response, 'finish:rpc-second-int');
+    assert.equal(store.command('cmd_rpc_b')?.status, 'observed_delivered');
+  }
+
+  // 5a. OAR (T2 non-steer) continuation interrupted by second intervene without commandRunning deadlock.
+  {
+    const contActive = Promise.withResolvers<void>();
+    let turns = 0;
+    const baseRuntime = scriptedRuntime({
+      async turn(turn) {
+        turns++;
+        if (turns === 1) {
+          while (!turn.signal.aborted) await delay(10);
+          return;
+        }
+        if (turns === 2) {
+          contActive.resolve();
+          while (!turn.signal.aborted) await delay(10);
+          return;
+        }
+        turn.say('oar-third:' + turn.input);
+      },
+    });
+    const noSteerRuntime = {
+      ...baseRuntime,
+      async session(inst: Parameters<typeof baseRuntime.session>[0], opts: Parameters<typeof baseRuntime.session>[1]) {
+        const s = await baseRuntime.session(inst, opts);
+        delete (s as { steer?: unknown }).steer;
+        return s;
+      },
+    };
+    const oarMember: Member = {
+      id: 'oar-t2-cont',
+      tier: 'T2_cancel_resume',
+      aliases: [],
+      refs: {},
+      runtime: oarRuntime(noSteerRuntime),
+    };
+    const tOar = createAdoptedTask(store, cwd, 'T2_cancel_resume', 'read');
+    const rOar = runTask(store, tOar, process.env, true, undefined, {
+      registry: { get: () => oarMember },
+      deadlineMs: 8000,
+    });
+    while (!store.events(tOar.id).some(row => row.event.kind === 'runtime_ready')) await delay(10);
+    store.accept('cmd_oar_int', tOar.id, 'intervene', 'oar-cont-turn', null, null);
+    await contActive.promise;
+    store.accept('cmd_oar_int2', tOar.id, 'intervene', 'oar-yes', null, null);
+    const fOar = await rOar;
+    assert.equal(fOar.status, 'completed');
+    assert.equal(fOar.turn, 3);
+    assert.match(fOar.response ?? '', /oar-third:oar-yes/);
+  }
+
+  // 5b. OAR (T1 steer) intervene that hot-steers restores active turn generation without premature settlement.
+  {
+    const oarT1Member: Member = {
+      id: 'oar-t1-steer',
+      tier: 'T1_live_steer',
+      aliases: [],
+      refs: {},
+      runtime: oarRuntime(scriptedRuntime({
+        async turn(turn) {
+          while (turn.steered.length < 2 && !turn.signal.aborted) await delay(10);
+          turn.say('oar-t1:' + turn.steered.join(','));
+        },
+      })),
+    };
+    const tOar1 = createAdoptedTask(store, cwd, 'T1_live_steer', 'read');
+    const rOar1 = runTask(store, tOar1, process.env, true, undefined, {
+      registry: { get: () => oarT1Member },
+      deadlineMs: 8000,
+    });
+    while (!store.events(tOar1.id).some(row => row.event.kind === 'runtime_ready')) await delay(10);
+    store.accept('cmd_oar_i1', tOar1.id, 'intervene', 'first-note', null, null);
+    while (store.command('cmd_oar_i1')?.status !== 'dispatched') await delay(10);
+    await delay(30);
+    store.accept('cmd_oar_s2', tOar1.id, 'steer', 'second-note', null, null);
+    const fOar1 = await rOar1;
+    assert.equal(fOar1.status, 'completed');
+    assert.equal(fOar1.response, 'oar-t1:first-note,second-note');
+  }
 });

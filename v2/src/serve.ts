@@ -159,7 +159,7 @@ async function route(request: IncomingMessage): Promise<Action | null> {
     });
     if (body.timeout !== undefined) {
       const timeoutVal = typeof body.timeout === 'number'
-        ? (Number.isFinite(body.timeout) && body.timeout > 0 ? String(body.timeout) : undefined)
+        ? (Number.isFinite(body.timeout) && body.timeout >= 0.001 ? String(body.timeout) : undefined)
         : stringField(body, 'timeout', false);
       if (!timeoutVal) throw new RequestError('Invalid timeout');
       options.push('--timeout=' + timeoutVal);

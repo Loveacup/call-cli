@@ -79,7 +79,17 @@ lines.on('line', line => {
       } else {
         pending = request.id;
         user(text);
-        if (loaded || text.startsWith('finish:')) complete();
+        if (text.startsWith('ask-wait:')) {
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'CALLCLI_QUESTION ' + text.slice(9) + '\n' } });
+        } else if (text.startsWith('ask-done:')) {
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'CALLCLI_QUESTION ' + text.slice(9) + '\n' } });
+          complete();
+        } else if (text.startsWith('finish:')) {
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+          complete();
+        } else if (loaded) {
+          complete();
+        }
       }
       break;
     }

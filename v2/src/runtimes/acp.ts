@@ -285,12 +285,14 @@ export class AcpSession implements ManagedSession {
       if (!this.loadSupported) return { landed: 'rejected', reason: 'ACP loadSession unavailable' };
       if (this.running) await this.abort();
       await this.openNative(this.id);
-      await this.prompt(text, inputId);
-      return { landed: 'prompted' };
+      const completion = this.prompt(text, inputId);
+      void completion.catch(() => undefined);
+      return { landed: 'prompted', completion };
     }
     if (this.running) await this.abort();
-    await this.prompt(text, inputId);
-    return { landed: 'prompted' };
+    const completion = this.prompt(text, inputId);
+    void completion.catch(() => undefined);
+    return { landed: 'prompted', completion };
   }
 
   private abortTimeoutMs(): number {

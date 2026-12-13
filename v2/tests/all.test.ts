@@ -6,6 +6,7 @@ import { delimiter, join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { execFileSync, spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { scriptedRuntime } from '@botiverse/oar/testing';
 import type { Runtime } from '@botiverse/oar';
 import { authorize, cooldownScope, isOrcaContext, SecretStore } from '../src/guard.js';
@@ -307,8 +308,10 @@ test('Kiro adapter refuses hot steer and uses a negotiated cancel/load to contin
   assert.equal(refusal.landed, 'rejected');
   assert.match(refusal.reason ?? '', /T2.*no hot steer/);
   const update = await session.deliver('next after cancel', 'two', 'interrupt');
-  await prompt;
   assert.equal(update.landed, 'prompted');
+  assert.ok(update.completion);
+  await update.completion;
+  await prompt;
   assert.equal(event.find(e => e.input_id === 'two')?.kind, 'user_message');
 });
 
@@ -842,6 +845,8 @@ test('D4: T1 intervene aborts active turn on ACP and omp-rpc instead of hot stee
   const p1 = session.prompt('slow initial', 'acp-p1');
   const d = await session.deliver('finish:redirected', 'acp-p2', 'interrupt');
   assert.equal(d.landed, 'prompted');
+  assert.ok(d.completion);
+  await d.completion;
   await p1;
   assert.ok(events.some(e => e.kind === 'turn_done' && e.text === 'cancelled'));
   assert.ok(events.some(e => e.kind === 'user_message' && e.input_id === 'acp-p2'));
@@ -891,6 +896,8 @@ rl.on('line', line => {
   const rpcP1 = rpcSession.prompt('hang forever', 'rpc-p1');
   const rpcInt = await rpcSession.deliver('finish:after-abort', 'rpc-p2', 'interrupt');
   assert.equal(rpcInt.landed, 'prompted');
+  assert.ok(rpcInt.completion);
+  await rpcInt.completion;
   await rpcP1;
   assert.ok(rpcEvents.some(e => e.kind === 'turn_done' && e.text === 'aborted'));
   assert.ok(rpcEvents.some(e => e.kind === 'user_message' && e.input_id === 'rpc-p2'));
@@ -917,4 +924,154 @@ test('D4 & D2: parseVersion extracts semantic versions cleanly and Wire timeout=
   } finally {
     await wire.close();
   }
+});
+
+test('P2-1: closeReport normalizes subdir cwd_write targets to git_root without duplicates', t => {
+  const dir = temp(t);
+  const dbDir = temp(t);
+  git(dir, 'init', '-q');
+  const sub = join(dir, 'sub');
+  mkdirSync(sub, { recursive: true });
+  writeFileSync(join(sub, 'a.txt'), 'original');
+  git(dir, 'add', 'sub/a.txt');
+  git(dir, '-c', 'user.name=F', '-c', 'user.email=f@e.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base');
+
+  const store = new Store(join(dbDir, 'state.sqlite3'));
+  t.after(() => store.dispose());
+  const task = store.adopt(reserve(store, sub, 'read').id, process.pid);
+  writeFileSync(join(sub, 'a.txt'), 'modified');
+  store.event(task, { kind: 'cwd_write', ts: Date.now(), target: 'a.txt' });
+  store.finish(task, 'completed', 'done', null);
+  const report = store.release(task.id, row => closeReport(store, row));
+  assert.deepEqual(report.guard.readonly_violation_files, ['sub/a.txt']);
+  assert.deepEqual(report.guard.modified_files, ['sub/a.txt']);
+});
+
+test('P2-2 & P2-3: CLI/Hub reject sub-ms timeout and cap live show response at 512 KiB', async t => {
+  const dir = temp(t);
+  const cwd = join(dir, 'proj');
+  mkdirSync(cwd);
+  const dbPath = join(dir, 'state.sqlite3');
+  const entrypoint = join(import.meta.dirname, '../src/cli.js');
+  const env = { ...process.env, CALL_CLI_CONFIG_DIR: dir, CALL_CLI_DB: dbPath };
+
+  const runCliLocal = async (args: string[]) => {
+    const child = spawn(process.execPath, [entrypoint, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    child.stdout.on('data', d => { stdout += String(d); });
+    const [code] = await once(child, 'close') as [number | null];
+    return { code, stdout };
+  };
+
+  const badTimeout = await runCliLocal(['start', 'ask', cwd, 'hi', '--timeout', '0.0004', '--json']);
+  assert.equal(badTimeout.code, 2);
+  assert.match(badTimeout.stdout, /Invalid timeout/);
+
+  const badCastTimeout = await runCliLocal(['cast', 'ask', cwd, 'hi', '--timeout', '0.0004', '--json']);
+  assert.equal(badCastTimeout.code, 2);
+  assert.match(badCastTimeout.stdout, /Invalid timeout/);
+
+  // Create one running task with >600 KiB of text_delta events and one normal task.
+  const store = new Store(dbPath);
+  const bigTask = store.adopt(reserve(store, cwd, 'read').id, process.pid);
+  const chunk = 'A'.repeat(100 * 1024);
+  for (let i = 0; i < 6; i++) {
+    store.event(bigTask, { kind: 'text_delta', ts: Date.now() + i, text: chunk });
+  }
+  store.event(bigTask, { kind: 'text_delta', ts: Date.now() + 10, text: 'EXTRA_TAIL' });
+  const smallTask = store.adopt(reserve(store, cwd, 'read').id, process.pid);
+  store.event(smallTask, { kind: 'text_delta', ts: Date.now(), text: 'ok' });
+  store.finish(smallTask, 'completed', 'ok', null);
+  store.dispose();
+
+  const localShowBig = await runCliLocal(['show', bigTask.id, '--json']);
+  assert.equal(localShowBig.code, 0);
+  const bigBody = JSON.parse(localShowBig.stdout) as { response: string; response_truncated: boolean };
+  assert.equal(bigBody.response.length, 512 * 1024);
+  assert.equal(bigBody.response_truncated, true);
+
+  const localShowSmall = await runCliLocal(['show', smallTask.id, '--json']);
+  assert.equal(localShowSmall.code, 0);
+  const smallBody = JSON.parse(localShowSmall.stdout) as { response: string; response_truncated: boolean };
+  assert.equal(smallBody.response, 'ok');
+  assert.equal(smallBody.response_truncated, false);
+
+  const probe = createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const addr = probe.address();
+  assert.ok(addr && typeof addr !== 'string');
+  await new Promise<void>(resolve => probe.close(() => resolve()));
+
+  const controller = new AbortController();
+  const ready = Promise.withResolvers<string>();
+  const server = serveHub({
+    bind: '127.0.0.1:' + addr.port,
+    entrypoint,
+    env,
+    signal: controller.signal,
+    onListen: ready.resolve,
+  });
+  t.after(async () => {
+    controller.abort();
+    await server;
+  });
+  const origin = 'http://' + await Promise.race([ready.promise, server.then(() => assert.fail('hub exited'))]);
+
+  const hubBadTimeout = await fetch(origin + '/v1/tasks', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ scene: 'ask', cwd, task: 'hi', timeout: 0.0004 }),
+  });
+  assert.equal(hubBadTimeout.status, 400);
+
+  const hubShowBig = await fetch(origin + '/v1/tasks/' + bigTask.id);
+  assert.equal(hubShowBig.status, 200);
+  const hubBigJson = await hubShowBig.json() as { response: string; response_truncated: boolean };
+  assert.equal(hubBigJson.response.length, 512 * 1024);
+  assert.equal(hubBigJson.response_truncated, true);
+});
+
+test('P1: OAR deliver interrupt returns non-blocking completion allowing concurrent follow-up interrupt', async t => {
+  const cwd = temp(t);
+  const contStarted = Promise.withResolvers<void>();
+  let turnIndex = 0;
+  const baseRuntime = scriptedRuntime({
+    async turn(turn) {
+      turnIndex++;
+      if (turnIndex <= 2) {
+        if (turnIndex === 2) contStarted.resolve();
+        while (!turn.signal.aborted) await delay(10);
+        return;
+      }
+      await delay(30);
+      turn.say('oar-third=' + turn.input);
+    },
+  });
+  const noSteerRuntime: Runtime = {
+    ...baseRuntime,
+    async session(inst, opts) {
+      const s = await baseRuntime.session(inst, opts);
+      delete (s as { steer?: unknown }).steer;
+      return s;
+    },
+  };
+  const runtime = oarRuntime(noSteerRuntime);
+  const events: RuntimeEvent[] = [];
+  const session = await runtime.open(openOptions(cwd, e => events.push(e)));
+  t.after(() => session.dispose());
+  const p1 = session.prompt('first', 'id-1');
+  await delay(20);
+  const cont = await session.deliver('second', 'id-2', 'interrupt');
+  assert.ok(cont.landed === 'prompted' || cont.landed === 'queued');
+  assert.ok(cont.completion);
+  await contStarted.promise;
+  // Continuation is still running (completion has not resolved), yet a second interrupt works cleanly.
+  const third = await session.deliver('third-input', 'id-3', 'interrupt');
+  assert.ok(third.landed === 'prompted' || third.landed === 'queued');
+  assert.ok(third.completion);
+  await third.completion;
+  await cont.completion;
+  await p1;
+  assert.ok(events.some(e => e.kind === 'text_delta' && e.text?.includes('oar-third=third-input')));
 });

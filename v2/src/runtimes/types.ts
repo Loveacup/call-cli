@@ -33,6 +33,7 @@ export interface Installation {
 export interface Delivery {
   landed: 'prompted' | 'steered' | 'queued' | 'rejected';
   reason?: string;
+  completion?: Promise<void>;
 }
 
 export interface ManagedSession {
