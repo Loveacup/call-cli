@@ -12,7 +12,7 @@ export const hermesProfile: AcpProfile = {
       if (message.startsWith('⚠️ Steer failed:')) {
         notice = { landed: 'rejected', reason: message };
       } else if (message.startsWith('⏩ Steer queued for the active turn:') ||
-                 message === 'Redirected the active turn with your correction.') {
+                 message.trim() === 'Redirected the active turn with your correction.') {
         notice = { landed: 'steered' };
       } else if (/^(?:No active turn .+ )?[Qq]ueued for the next turn\./.test(message)) {
         notice = { landed: 'queued' };
@@ -26,6 +26,7 @@ export const hermesProfile: AcpProfile = {
         prompt: [{ type: 'text', text: when === 'now' ? '/steer ' + text : text }],
       });
       if (result.stopReason !== 'end_turn') return { landed: 'rejected', reason: 'Hermes refused control' };
+      if (notice?.landed === 'steered') session.observeUser(text);
       return notice ?? { landed: 'queued', reason: 'Hermes supplied no explicit hot-control acknowledgement' };
     } finally {
       stopCapture();

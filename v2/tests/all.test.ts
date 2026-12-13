@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { execFileSync, spawn } from 'node:child_process';
 import { scriptedRuntime } from '@botiverse/oar/testing';
-import { authorize, cooldownScope, SecretStore } from '../src/guard.js';
+import type { Runtime } from '@botiverse/oar';
+import { authorize, cooldownScope, isOrcaContext, SecretStore } from '../src/guard.js';
 import { Store, ownsProcess, processStart } from '../src/store.js';
 import { compactFrame, Pulse } from '../src/pulse.js';
 import { parseSignals, watchTask } from '../src/watch.js';
@@ -22,10 +23,12 @@ import { parseScene } from '../src/scenes.js';
 import { kiroArguments, kiroProfile } from '../src/runtimes/kiro.js';
 import { hermesProfile } from '../src/runtimes/hermes.js';
 import { ompProfile } from '../src/runtimes/omp.js';
-import { AcpSession } from '../src/runtimes/acp.js';
+import { openOmpRpc } from '../src/runtimes/omp-rpc.js';
+import { AcpSession, parseVersion } from '../src/runtimes/acp.js';
 import { oarRuntime } from '../src/runtimes/oar-adapter.js';
+import { Wire } from '../src/runtimes/wire.js';
 import type { OpenOptions } from '../src/runtimes/types.js';
-import type { RuntimeEvent, Task } from '../src/types.js';
+import type { Access, RuntimeEvent, Task } from '../src/types.js';
 
 function temp(t: { after: (fn: () => void) => void }): string {
   const path = mkdtempSync(join(tmpdir(), 'call-cli-test-'));
@@ -286,8 +289,8 @@ test('scene parser rejects a write scene that tries to use synchronous cast', ()
 });
 
 const nativeFixture = join(import.meta.dirname, '../../tests/acp.fixture.mjs');
-const openOptions = (cwd: string, observe: OpenOptions['observe'] = () => {}): OpenOptions =>
-  ({ cwd, env: process.env, observe });
+const openOptions = (cwd: string, observe: OpenOptions['observe'] = () => {}, access: Access = 'read'): OpenOptions =>
+  ({ cwd, env: process.env, access, observe });
 
 test('Kiro adapter refuses hot steer and uses a negotiated cancel/load to continue', async t => {
   const cwd = temp(t);
@@ -474,4 +477,444 @@ test('hub handles request errors and repeats the Orca write guard across the HTT
   const [code] = await once(child, 'close');
   assert.equal(code, 2);
   assert.match(JSON.parse(output).error, /SOPS decryption failed/);
+});
+
+test('D1: question_preview and compactFrame respect 499-byte UTF-8 and surrogate pair boundaries', t => {
+  const { store, cwd } = sandbox(t);
+  const task = reserve(store, cwd);
+  const ts = task.created_at;
+  const pulse = new Pulse(ts);
+  pulse.apply({ kind: 'text_delta', ts, text: 'CALLCLI_QUESTION q_zh: ' + '等待'.repeat(100) + '\n' }, 1);
+  pulse.apply({ kind: 'text_delta', ts: ts + 1, text: 'CALLCLI_QUESTION q_2: second\n' }, 2);
+  assert.deepEqual(pulse.pendingQuestions(), [
+    { id: 'q_zh', text: '等待'.repeat(100) },
+    { id: 'q_2', text: 'second' },
+  ]);
+  const zhFrame = pulse.frame(task, 'question', ts + 2);
+  assert.match(zhFrame.question_preview ?? '', /^q_zh: 等待/);
+  const compactZh = compactFrame(zhFrame);
+  assert.ok(Buffer.byteLength(compactZh) <= 499);
+  assert.equal(compactZh.includes('\uFFFD'), false);
+  const parsedZh = JSON.parse(compactZh) as { question_preview: string; last_stage: string; next_hint: string };
+  assert.ok(parsedZh.question_preview.endsWith('...'));
+  assert.equal(parsedZh.last_stage, 'Runtime asked a question');
+
+  const emojiPulse = new Pulse(ts);
+  emojiPulse.apply({ kind: 'permission_requested', id: 'perm_emoji', ts, text: '🔥'.repeat(200) }, 1);
+  const compactEmoji = compactFrame(emojiPulse.frame(task, 'question', ts + 1));
+  assert.ok(Buffer.byteLength(compactEmoji) <= 499);
+  assert.equal(compactEmoji.includes('\uFFFD'), false);
+  const parsedEmoji = JSON.parse(compactEmoji) as { question_preview: string };
+  assert.doesNotThrow(() => Buffer.from(parsedEmoji.question_preview, 'utf8'));
+  // Verify no lone UTF-16 surrogates.
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(parsedEmoji.question_preview), false);
+});
+
+test('D1 & D2: store listTasks, eventsPage, and write resume release invariant', t => {
+  const { store, cwd } = sandbox(t);
+  const first = store.adopt(reserve(store, cwd, 'write').id, process.pid);
+  store.event(first, { kind: 'text_delta', ts: Date.now(), text: 'part1' });
+  store.event(first, { kind: 'text_delta', ts: Date.now() + 1, text: 'part2' });
+  store.event(first, { kind: 'text_delta', ts: Date.now() + 2, text: 'part3' });
+  assert.ok(store.finish(first, 'completed', 'part1part2part3', null));
+  store.setSession(first, 'native-1', 'T1_live_steer');
+
+  const page1 = store.eventsPage(first.id, 0, 2);
+  assert.equal(page1.events.length, 2);
+  assert.equal(page1.has_more, true);
+  assert.equal(page1.next_after, page1.events[1].seq);
+  const page2 = store.eventsPage(first.id, page1.next_after, 2);
+  assert.equal(page2.events.length, 1);
+  assert.equal(page2.has_more, false);
+  assert.equal(page2.next_after, page2.events[0].seq);
+  assert.throws(() => store.eventsPage('cc_0000000000000000', 0, 10), /Unknown task/);
+
+  // Terminal unclosed task still appears in default listTasks and holds writer lock.
+  const openList = store.listTasks(false, 50);
+  assert.equal(openList.rows.length, 1);
+  assert.equal(openList.rows[0].task.id, first.id);
+  assert.equal(openList.rows[0].holds_writer_lock, true);
+
+  // Unclosed write parent cannot be resumed.
+  assert.throws(() => store.reserve({
+    scene: 'work', member: 'omp', model: null, effort: null, mode: null, cwd, access: 'write',
+    tier: 'T1_live_steer', prompt: 'round 2', before: JSON.stringify(takeSnapshot(cwd)),
+    parent: first.id, round: 2,
+  }), /Close parent task first before resuming write task/);
+
+  store.release(first.id, row => closeReport(store, row));
+  assert.equal(store.listTasks(false, 50).rows.length, 0);
+  assert.equal(store.listTasks(true, 50).rows.length, 1);
+
+  const second = store.reserve({
+    scene: 'work', member: 'omp', model: null, effort: null, mode: null, cwd, access: 'write',
+    tier: 'T1_live_steer', prompt: 'round 2', before: JSON.stringify(takeSnapshot(cwd)),
+    parent: first.id, round: 2,
+  });
+  assert.equal(second.parent, first.id);
+  assert.equal(second.round, 2);
+  assert.equal(store.holdsWriterLock(second.id), true);
+  assert.throws(() => store.reserve({
+    scene: 'work', member: 'omp', model: null, effort: null, mode: null, cwd, access: 'write',
+    tier: 'T1_live_steer', prompt: 'round 2 dup', before: JSON.stringify(takeSnapshot(cwd)),
+    parent: first.id, round: 2,
+  }), /already resumed/);
+});
+
+test('D1: hub exposes GET /v1/tasks, GET /v1/tasks/:id, and GET /v1/tasks/:id/events with strict bounds', async t => {
+  const dir = temp(t);
+  const cwd = join(dir, 'proj');
+  mkdirSync(cwd);
+  const dbPath = join(dir, 'hub.sqlite3');
+  const store = new Store(dbPath);
+  const task = store.adopt(reserve(store, cwd, 'read').id, process.pid);
+  store.event(task, { kind: 'text_delta', ts: Date.now(), text: 'hello hub' });
+  store.finish(task, 'completed', 'hello hub', null);
+  store.dispose();
+
+  const probe = createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const addr = probe.address();
+  assert.ok(addr && typeof addr !== 'string');
+  await new Promise<void>(resolve => probe.close(() => resolve()));
+
+  const entrypoint = join(import.meta.dirname, '../src/cli.js');
+  const controller = new AbortController();
+  const ready = Promise.withResolvers<string>();
+  const server = serveHub({
+    bind: '127.0.0.1:' + addr.port,
+    entrypoint,
+    env: { ...process.env, CALL_CLI_CONFIG_DIR: dir, CALL_CLI_DB: dbPath },
+    signal: controller.signal,
+    onListen: ready.resolve,
+  });
+  t.after(async () => {
+    controller.abort();
+    await server;
+  });
+  const origin = 'http://' + await Promise.race([ready.promise, server.then(() => assert.fail('hub exited'))]);
+
+  const listResp = await fetch(origin + '/v1/tasks?limit=1');
+  assert.equal(listResp.status, 200);
+  const listJson = await listResp.json() as { tasks: Array<{ task_id: string }> };
+  assert.equal(listJson.tasks.length, 1);
+  assert.equal(listJson.tasks[0].task_id, task.id);
+
+  const showResp = await fetch(origin + '/v1/tasks/' + task.id);
+  assert.equal(showResp.status, 200);
+  const showJson = await showResp.json() as { task_id: string; response: string; readonly_enforcement: string };
+  assert.equal(showJson.task_id, task.id);
+  assert.equal(showJson.response, 'hello hub');
+  assert.equal(showJson.readonly_enforcement, 'permission_gated');
+
+  const eventsResp = await fetch(origin + '/v1/tasks/' + task.id + '/events?after=0&limit=10');
+  assert.equal(eventsResp.status, 200);
+  const eventsJson = await eventsResp.json() as { events: Array<{ seq: number }>; has_more: boolean };
+  assert.equal(eventsJson.events.length, 1);
+  assert.equal(eventsJson.has_more, false);
+
+  assert.equal((await fetch(origin + '/v1/tasks?limit=201')).status, 400);
+  assert.equal((await fetch(origin + '/v1/tasks?limit=0')).status, 400);
+  assert.equal((await fetch(origin + '/v1/tasks/' + task.id + '/events?limit=501')).status, 400);
+  assert.equal((await fetch(origin + '/v1/tasks/' + task.id + '/events?after=-1')).status, 400);
+});
+
+test('D3: git-aware snapshot ignores large target/ and detects clean deletions, commits, and >4MiB stamps', t => {
+  const cwd = temp(t);
+  git(cwd, 'init', '-q');
+  writeFileSync(join(cwd, '.gitignore'), 'target/\n');
+  writeFileSync(join(cwd, 'clean.txt'), 'clean');
+  writeFileSync(join(cwd, 'untouched-dirty.txt'), 'keep');
+  git(cwd, 'add', '.gitignore', 'clean.txt', 'untouched-dirty.txt');
+  git(cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c',
+    'commit.gpgsign=false', 'commit', '-qm', 'base');
+  writeFileSync(join(cwd, 'untouched-dirty.txt'), 'dirty-before');
+  mkdirSync(join(cwd, 'target'));
+  writeFileSync(join(cwd, 'target', 'large.bin'), Buffer.alloc(16 * 1024 * 1024, 1));
+  writeFileSync(join(cwd, 'huge-dirty.bin'), Buffer.alloc(5 * 1024 * 1024, 2));
+
+  const start = performance.now();
+  const before = takeSnapshot(cwd);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1000, 'takeSnapshot should be fast, took ' + elapsed + 'ms');
+  assert.ok(Buffer.byteLength(JSON.stringify(before)) < 32 * 1024);
+  assert.equal(before.files['huge-dirty.bin']?.digest_skipped, 'size_limit');
+  assert.equal(before.files['target/large.bin'], undefined);
+
+  // Clean deletion + oversized dirty edit + target write (ignored) while untouched-dirty stays untouched.
+  rmSync(join(cwd, 'clean.txt'));
+  writeFileSync(join(cwd, 'huge-dirty.bin'), Buffer.alloc(5 * 1024 * 1024 + 10, 3));
+  writeFileSync(join(cwd, 'target', 'new.bin'), 'ignored');
+  const diff1 = snapshotDiff(before, takeSnapshot(cwd), true, cwd);
+  assert.deepEqual(diff1.readonly_violation_files, ['clean.txt', 'huge-dirty.bin']);
+
+  // Committed change also detected via head diff.
+  writeFileSync(join(cwd, 'clean.txt'), 'restored');
+  git(cwd, 'add', 'clean.txt');
+  git(cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c',
+    'commit.gpgsign=false', 'commit', '-qm', 'modify clean');
+  const diff2 = snapshotDiff(before, takeSnapshot(cwd), true, cwd);
+  assert.ok(diff2.readonly_violation_files.includes('clean.txt'));
+  assert.ok(diff2.readonly_violation_files.includes('.git/HEAD'));
+});
+
+test('D3: non-git snapshot skips build dirs and caps entries at 2000', t => {
+  const cwd = temp(t);
+  mkdirSync(join(cwd, 'target'));
+  mkdirSync(join(cwd, 'dist'));
+  writeFileSync(join(cwd, 'target', 'ignored.txt'), 'skip');
+  writeFileSync(join(cwd, 'dist', 'ignored.js'), 'skip');
+  for (let i = 0; i < 2005; i++) {
+    writeFileSync(join(cwd, 'f_' + String(i).padStart(4, '0') + '.txt'), 'x');
+  }
+  const snap = takeSnapshot(cwd);
+  assert.equal(snap.truncated, true);
+  assert.equal(Object.keys(snap.files).length, 2000);
+  assert.equal(snap.files['target/ignored.txt'], undefined);
+  assert.equal(snap.files['dist/ignored.js'], undefined);
+});
+
+test('D3: collectGitDiff handles exact 128KiB boundaries and degrades gracefully with oversized/weird files', t => {
+  const cwd = temp(t);
+  git(cwd, 'init', '-q');
+  writeFileSync(join(cwd, 'base.txt'), 'base\n');
+  git(cwd, 'add', 'base.txt');
+  git(cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c',
+    'commit.gpgsign=false', 'commit', '-qm', 'base');
+
+  const budget = 128 * 1024;
+  const weirdName = 'weird "name" 中文.txt';
+  const prefix = '\nUntracked file ' + JSON.stringify(weirdName) + '\n';
+  const prefixBytes = Buffer.byteLength(prefix);
+
+  writeFileSync(join(cwd, weirdName), Buffer.alloc(budget - prefixBytes - 1, 97));
+  assert.equal(Buffer.byteLength(collectGitDiff(cwd, 'HEAD')), budget - 1);
+
+  writeFileSync(join(cwd, weirdName), Buffer.alloc(budget - prefixBytes, 97));
+  assert.equal(Buffer.byteLength(collectGitDiff(cwd, 'HEAD')), budget);
+
+  writeFileSync(join(cwd, weirdName), Buffer.alloc(budget - prefixBytes + 1, 97));
+  const degradedPlus1 = collectGitDiff(cwd, 'HEAD');
+  assert.ok(Buffer.byteLength(degradedPlus1) <= budget);
+  assert.match(degradedPlus1, /Review diff degraded: exceeded 128 KiB budget/);
+  assert.match(degradedPlus1, /TRUNCATED:/);
+  assert.match(degradedPlus1, /weird \\"name\\" 中文\.txt/);
+
+  // Add a >150 KiB binary + symlink + tracked change; must still stay <= 128 KiB and never throw.
+  writeFileSync(join(cwd, 'base.txt'), 'changed\n');
+  writeFileSync(join(cwd, 'huge.txt'), 'B'.repeat(160 * 1024));
+  writeFileSync(join(cwd, 'bin.dat'), Buffer.from([0, 1, 2, 3]));
+  symlinkSync('base.txt', join(cwd, 'sym.lnk'));
+  const degradedMulti = collectGitDiff(cwd, 'HEAD');
+  assert.ok(Buffer.byteLength(degradedMulti) <= budget);
+  assert.match(degradedMulti, /Git diff --stat:/);
+  assert.match(degradedMulti, /huge\.txt/);
+  assert.match(degradedMulti, /TRUNCATED:/);
+});
+
+test('D3: WorkspaceMonitor in Git repo ignores target/ and detects dirty edits via git status', t => {
+  const cwd = temp(t);
+  git(cwd, 'init', '-q');
+  writeFileSync(join(cwd, '.gitignore'), 'target/\n');
+  writeFileSync(join(cwd, 'src.txt'), 'v1');
+  git(cwd, 'add', '.gitignore', 'src.txt');
+  git(cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c',
+    'commit.gpgsign=false', 'commit', '-qm', 'init');
+  mkdirSync(join(cwd, 'target'));
+  const events: RuntimeEvent[] = [];
+  const monitor = new WorkspaceMonitor(cwd, event => events.push(event));
+  t.after(() => monitor.close());
+
+  writeFileSync(join(cwd, 'target', 'build.o'), 'ignored');
+  monitor.reconcile();
+  assert.equal(events.length, 0);
+
+  writeFileSync(join(cwd, 'src.txt'), 'v2-changed');
+  writeFileSync(join(cwd, 'added.txt'), 'new');
+  monitor.reconcile();
+  assert.deepEqual(events.map(e => e.target).sort(), ['added.txt', 'src.txt']);
+});
+
+test('D4: guard blocks ORCA_AGENT_SESSION_ID and ORCA_BOT_TOOLS_TOKEN on write while allowing read', () => {
+  for (const marker of [{ ORCA_AGENT_SESSION_ID: 'sess-1' }, { ORCA_BOT_TOOLS_TOKEN: 'tok-1' }]) {
+    const env = { ...marker, PATH: '/bin' };
+    assert.equal(isOrcaContext(env), true);
+    assert.throws(() => authorize('write', true, env), { exitCode: 5 });
+    const clean = authorize('read', false, env);
+    assert.equal(clean.CALL_CLI_DEPTH, '1');
+    assert.equal(clean.ORCA_AGENT_SESSION_ID, undefined);
+    assert.equal(clean.ORCA_BOT_TOOLS_TOKEN, undefined);
+  }
+});
+
+test('D4: registry deduplicates agy/kiro-cli aliases, merges overrides, and exposes alias metadata', t => {
+  const dir = temp(t);
+  const file = join(dir, 'agents.json');
+  writeFileSync(file, JSON.stringify({ agents: { agy: { model: 'custom-agy-model' } } }));
+  const registry = new Registry(file);
+  const list = registry.list();
+  const ids = list.map(m => m.id);
+  assert.equal(ids.includes('agy'), false);
+  assert.equal(ids.includes('kiro-cli'), false);
+  assert.equal(ids.includes('antigravity'), true);
+  assert.equal(ids.includes('kiro'), true);
+  assert.equal(registry.get('agy').id, 'antigravity');
+  assert.deepEqual(registry.get('agy').aliases, ['agy']);
+  assert.equal(registry.get('agy').model, 'custom-agy-model');
+  assert.equal(registry.get('kiro-cli').id, 'kiro');
+  assert.deepEqual(registry.get('kiro').aliases, ['kiro-cli']);
+});
+
+test('D4: read-only isolation in OAR codex, OMP args, and ACP request_permission', async t => {
+  assert.deepEqual(ompProfile.args(undefined, openOptions(tmpdir(), () => {}, 'read')), ['acp', '--allow-home']);
+  assert.deepEqual(ompProfile.args(undefined, openOptions(tmpdir(), () => {}, 'write')), ['acp', '--auto-approve', '--allow-home']);
+
+  const capturedEnvs: Array<Record<string, string | null> | undefined> = [];
+  const fakeCodexRuntime: Runtime = {
+    ...scriptedRuntime({ async turn() {} }),
+    id: 'codex',
+    async session(_installed, opts) {
+      capturedEnvs.push(opts.env);
+      const base = await scriptedRuntime({ async turn() {} }).session(_installed, opts);
+      return base;
+    },
+  };
+  const managed = oarRuntime(fakeCodexRuntime);
+  const readSession = await managed.open(openOptions(tmpdir(), () => {}, 'read'));
+  await readSession.dispose();
+  const writeSession = await managed.open(openOptions(tmpdir(), () => {}, 'write'));
+  await writeSession.dispose();
+  assert.equal(capturedEnvs[0]?.OAR_CODEX_SANDBOX, 'read-only');
+  assert.equal(capturedEnvs[1]?.OAR_CODEX_SANDBOX, undefined);
+
+  const cwd = temp(t);
+  const events: RuntimeEvent[] = [];
+  const session = new AcpSession(
+    { ...ompProfile, binary: process.execPath, transcript: undefined },
+    { ...openOptions(cwd, e => events.push(e), 'read'), env: { ...process.env, CALL_CLI_ACCESS: 'read' } },
+    [nativeFixture, 'omp'],
+  );
+  t.after(() => session.dispose());
+  await session.initialize();
+  await session.prompt('REQUEST_PERMISSIONS', 'perm-req');
+  const repliesText = events.filter(e => e.kind === 'text_delta').map(e => e.text).join('');
+  const replies = JSON.parse(repliesText) as Array<{ outcome: { outcome: string; optionId?: string } }>;
+  assert.equal(replies.length, 10);
+  // First 4 (read, search, fetch, think) -> allowed; next 4 (edit, delete, execute, move) -> reject_once;
+  // other (no reject_once) -> cancelled; missing kind -> reject_once.
+  for (let i = 0; i < 4; i++) assert.deepEqual(replies[i].outcome, { outcome: 'selected', optionId: 'allow' });
+  for (let i = 4; i < 8; i++) assert.deepEqual(replies[i].outcome, { outcome: 'selected', optionId: 'reject' });
+  assert.deepEqual(replies[8].outcome, { outcome: 'cancelled' });
+  assert.deepEqual(replies[9].outcome, { outcome: 'selected', optionId: 'reject' });
+});
+
+test('D4: Hermes steer attribution handles notice-only, redirect-only, and /steer echo', async t => {
+  const cwd = temp(t);
+  const events: RuntimeEvent[] = [];
+  const session = new AcpSession({ ...hermesProfile, binary: process.execPath },
+    openOptions(cwd, e => events.push(e)), [nativeFixture, 'hermes']);
+  t.after(() => session.dispose());
+  await session.initialize();
+
+  const p1 = session.prompt('start1', 'orig-1');
+  const d1 = await session.deliver('notice-only:steer', 'h-notice', 'now');
+  assert.equal(d1.landed, 'steered');
+  await p1;
+  assert.ok(events.some(e => e.kind === 'user_message' && e.input_id === 'h-notice'));
+
+  const p2 = session.prompt('start2', 'orig-2');
+  const d2 = await session.deliver('redirect-only:steer', 'h-redirect', 'now');
+  assert.equal(d2.landed, 'steered');
+  await p2;
+  assert.ok(events.some(e => e.kind === 'user_message' && e.input_id === 'h-redirect'));
+  assert.equal(session.observeUser('/steer raw-match'), false);
+});
+
+test('D4: T1 intervene aborts active turn on ACP and omp-rpc instead of hot steering', async t => {
+  const cwd = temp(t);
+  const events: RuntimeEvent[] = [];
+  const session = new AcpSession({ ...ompProfile, binary: process.execPath, transcript: undefined },
+    openOptions(cwd, e => events.push(e)), [nativeFixture, 'omp']);
+  t.after(() => session.dispose());
+  await session.initialize();
+
+  const p1 = session.prompt('slow initial', 'acp-p1');
+  const d = await session.deliver('finish:redirected', 'acp-p2', 'interrupt');
+  assert.equal(d.landed, 'prompted');
+  await p1;
+  assert.ok(events.some(e => e.kind === 'turn_done' && e.text === 'cancelled'));
+  assert.ok(events.some(e => e.kind === 'user_message' && e.input_id === 'acp-p2'));
+
+  // Test omp-rpc abort + continuation + prompt timeout=0.
+  const binDir = join(temp(t), 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const ompFake = join(binDir, 'omp');
+  const rpcScript = `
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+let active = false;
+rl.on('line', line => {
+  const req = JSON.parse(line);
+  if (req.type === 'get_state') {
+    console.log(JSON.stringify({ id: req.id, success: true, data: { sessionFile: '/tmp/rpc.jsonl', model: { provider: 'p', id: 'm' }, thinkingLevels: [] } }));
+  } else if (req.type === 'prompt') {
+    active = true;
+    console.log(JSON.stringify({ id: req.id, success: true, data: {} }));
+    console.log(JSON.stringify({ type: 'message_start', message: { role: 'user', content: req.message } }));
+    if (req.message.startsWith('finish:')) {
+      active = false;
+      console.log(JSON.stringify({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'end_turn' }] }));
+    }
+  } else if (req.type === 'abort') {
+    console.log(JSON.stringify({ id: req.id, success: true, data: {} }));
+    if (active) {
+      active = false;
+      console.log(JSON.stringify({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'aborted' }] }));
+    }
+  }
+});
+`;
+  const jsShim = join(binDir, 'omp-rpc-fixture.mjs');
+  writeFileSync(jsShim, rpcScript);
+  writeFileSync(ompFake, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(jsShim)} "$@"\n`);
+  chmodSync(ompFake, 0o755);
+
+  const rpcEvents: RuntimeEvent[] = [];
+  const rpcSession = await openOmpRpc({
+    cwd,
+    env: { ...process.env, PATH: binDir + delimiter + (process.env.PATH ?? '') },
+    access: 'read',
+    observe: e => rpcEvents.push(e),
+  });
+  t.after(() => rpcSession.dispose());
+  const rpcP1 = rpcSession.prompt('hang forever', 'rpc-p1');
+  const rpcInt = await rpcSession.deliver('finish:after-abort', 'rpc-p2', 'interrupt');
+  assert.equal(rpcInt.landed, 'prompted');
+  await rpcP1;
+  assert.ok(rpcEvents.some(e => e.kind === 'turn_done' && e.text === 'aborted'));
+  assert.ok(rpcEvents.some(e => e.kind === 'user_message' && e.input_id === 'rpc-p2'));
+});
+
+test('D4 & D2: parseVersion extracts semantic versions cleanly and Wire timeout=0 does not expire prematurely', async () => {
+  assert.equal(parseVersion('Hermes Agent v1.0.3 (2026.9.24) · stable'), '1.0.3');
+  assert.equal(parseVersion('omp/19.4.9'), '19.4.9');
+  assert.equal(parseVersion('kiro-cli 3.8.2'), '3.8.2');
+  assert.equal(parseVersion('v2.1.0-rc.1'), '2.1.0-rc.1');
+  assert.equal(parseVersion('v2.1.0+build.4'), '2.1.0+build.4');
+
+  const wire = new Wire(
+    process.execPath,
+    ['-e', "const rl = require('readline').createInterface({input:process.stdin}); rl.on('line', l => { const r = JSON.parse(l); setTimeout(() => console.log(JSON.stringify({jsonrpc:'2.0',id:r.id,result:{ok:true}})), 80); });"],
+    tmpdir(),
+    process.env,
+    () => {},
+    () => {},
+  );
+  try {
+    const res = await wire.rpc('slow/op', {}, 0);
+    assert.deepEqual(res, { ok: true });
+  } finally {
+    await wire.close();
+  }
 });

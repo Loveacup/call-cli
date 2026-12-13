@@ -1,13 +1,20 @@
-import type { RuntimeEvent, Tier } from '../types.js';
+import type { Access, ReadonlyEnforcement, RuntimeEvent, Tier } from '../types.js';
 
 export interface OpenOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
+  access: Access;
   model?: string;
   effort?: string;
   resume?: string;
   mode?: string;
   observe: (event: RuntimeEvent) => void;
+}
+
+export function readonlyEnforcement(runtimeId: string): ReadonlyEnforcement {
+  if (runtimeId === 'codex') return 'enforced';
+  if (runtimeId === 'omp' || runtimeId === 'kiro' || runtimeId === 'hermes') return 'permission_gated';
+  return 'advisory_post_audit';
 }
 
 export interface ModelChoice {

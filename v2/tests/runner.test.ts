@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { execFileSync } from 'node:child_process';
 import { HOST_SESSION_VARS } from '../src/guard.js';
 import { Store } from '../src/store.js';
 import { runTask } from '../src/runner.js';
@@ -126,7 +127,7 @@ function memberForSession(id: string, tier: Tier, open: (options: OpenOptions) =
     open,
     listModels: async () => [],
   };
-  return { id, runtime, tier, refs: {} };
+  return { id, runtime, tier, aliases: [], refs: {} };
 }
 
 function acpMember(profile: AcpProfile, argv: string[]): Member {
@@ -475,4 +476,316 @@ test('P2-new: final workspace.close() reconcile emits cwd_write before stopping 
   const countBefore = store.events(task.id).length;
   capturedObserve?.({ kind: 'cwd_write', ts: Date.now(), target: 'stray-after-close.txt' });
   assert.equal(store.events(task.id).length, countBefore);
+});
+
+test('D2: idle inactivity watchdog resets on RuntimeEvents and respects explicit deadlineMs', async t => {
+  const { cwd, store } = sandbox(t);
+  const streamingMember = memberForSession('idle-reset', 'T1_live_steer', async options => ({
+    id: 'idle-reset-session',
+    tier: 'T1_live_steer',
+    models: [],
+    async prompt() {
+      for (let i = 0; i < 4; i++) {
+        await delay(45);
+        options.observe({ kind: 'text_delta', ts: Date.now(), text: 'tick-' + i + ' ' });
+      }
+      options.observe({ kind: 'turn_done', ts: Date.now(), text: 'end_turn' });
+    },
+    async deliver() { return { landed: 'rejected' }; },
+    async abort() {},
+    async dispose() {},
+  }));
+  const t1 = createAdoptedTask(store, cwd, 'T1_live_steer', 'read');
+  const ok = await runTask(store, t1, process.env, true, undefined, {
+    registry: { get: () => streamingMember },
+    idleTimeoutMs: 110,
+  });
+  assert.equal(ok.status, 'completed');
+  assert.match(ok.response ?? '', /tick-3/);
+
+  const silentMember = memberForSession('idle-silent', 'T1_live_steer', async () => ({
+    id: 'idle-silent-session',
+    tier: 'T1_live_steer',
+    models: [],
+    async prompt() {
+      await delay(500);
+    },
+    async deliver() { return { landed: 'rejected' }; },
+    async abort() {},
+    async dispose() {},
+  }));
+  const t2 = createAdoptedTask(store, cwd, 'T1_live_steer', 'read');
+  const timedOutIdle = await runTask(store, t2, process.env, true, undefined, {
+    registry: { get: () => silentMember },
+    idleTimeoutMs: 80,
+  });
+  assert.equal(timedOutIdle.status, 'failed');
+  assert.match(timedOutIdle.error ?? '', /idle inactivity timeout/);
+
+  // Explicit hard deadline still terminates an actively streaming background task.
+  const noisyForever = memberForSession('hard-deadline', 'T1_live_steer', async options => {
+    let active = true;
+    return {
+      id: 'hard-deadline-session',
+      tier: 'T1_live_steer',
+      models: [],
+      async prompt() {
+        while (active) {
+          options.observe({ kind: 'text_delta', ts: Date.now(), text: 'x' });
+          await delay(20);
+        }
+      },
+      async deliver() { return { landed: 'rejected' }; },
+      async abort() { active = false; },
+      async dispose() { active = false; },
+    };
+  });
+  const t3 = createAdoptedTask(store, cwd, 'T1_live_steer', 'read');
+  const hardStopped = await runTask(store, t3, process.env, true, undefined, {
+    registry: { get: () => noisyForever },
+    idleTimeoutMs: 500,
+    deadlineMs: 90,
+  });
+  assert.equal(hardStopped.status, 'failed');
+  assert.match(hardStopped.error ?? '', /execution deadline/);
+});
+
+test('D4: T1 runTask intervene advances turn/generation and executes continuation', async t => {
+  const { cwd, store } = sandbox(t);
+  const deliverCalls: Array<{ text: string; when: string }> = [];
+  const member = memberForSession('t1-intervene', 'T1_live_steer', async options => {
+    let aborted = false;
+    return {
+      id: 't1-session',
+      tier: 'T1_live_steer',
+      models: [],
+      async prompt(text, inputId) {
+        if (text === 'Run fault regression') {
+          while (!aborted) await delay(15);
+          return;
+        }
+        options.observe({ kind: 'user_message', ts: Date.now(), input_id: inputId });
+        options.observe({ kind: 'text_delta', ts: Date.now(), text: 'continued:' + text });
+        options.observe({ kind: 'turn_done', ts: Date.now(), text: 'end_turn' });
+      },
+      async deliver(text, inputId, when) {
+        deliverCalls.push({ text, when });
+        if (when === 'interrupt') {
+          aborted = true;
+          options.observe({ kind: 'user_message', ts: Date.now(), input_id: inputId });
+          options.observe({ kind: 'text_delta', ts: Date.now(), text: 'intervened:' + text });
+          options.observe({ kind: 'turn_done', ts: Date.now(), text: 'end_turn' });
+          return { landed: 'prompted' };
+        }
+        return { landed: 'rejected', reason: 'not used' };
+      },
+      async abort() { aborted = true; },
+      async dispose() { aborted = true; },
+    };
+  });
+  const task = createAdoptedTask(store, cwd, 'T1_live_steer', 'read');
+  const running = runTask(store, task, process.env, true, undefined, {
+    registry: { get: () => member },
+    deadlineMs: 5000,
+  });
+  while (!store.events(task.id).some(row => row.event.kind === 'runtime_ready')) await delay(10);
+  store.accept('cmd_t1_int', task.id, 'intervene', 'Pivot now', null, null);
+  const finished = await running;
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.turn, 2);
+  assert.equal(finished.response, 'intervened:Pivot now');
+  assert.deepEqual(deliverCalls, [{ text: 'Pivot now', when: 'interrupt' }]);
+  assert.equal(store.command('cmd_t1_int')?.status, 'observed_delivered');
+
+  // Also test rejected T1 intervene rolls back generation so active initial turn completes cleanly.
+  const rejectMember = memberForSession('t1-reject', 'T1_live_steer', async options => ({
+    id: 't1-reject-session',
+    tier: 'T1_live_steer',
+    models: [],
+    async prompt() {
+      options.observe({ kind: 'text_delta', ts: Date.now(), text: 'first-' });
+      await delay(120);
+      options.observe({ kind: 'text_delta', ts: Date.now(), text: 'second' });
+      options.observe({ kind: 'turn_done', ts: Date.now(), text: 'end_turn' });
+    },
+    async deliver() {
+      return { landed: 'rejected', reason: 'Simulated refusal' };
+    },
+    async abort() {},
+    async dispose() {},
+  }));
+  const rTask = createAdoptedTask(store, cwd, 'T1_live_steer', 'read');
+  const rRun = runTask(store, rTask, process.env, true, undefined, {
+    registry: { get: () => rejectMember },
+    deadlineMs: 5000,
+  });
+  while (!store.events(rTask.id).some(row => row.event.kind === 'text_delta')) await delay(10);
+  store.accept('cmd_t1_rej', rTask.id, 'intervene', 'Ignored pivot', null, null);
+  const rFinished = await rRun;
+  assert.equal(rFinished.status, 'completed');
+  assert.equal(rFinished.response, 'first-second');
+  assert.equal(store.command('cmd_t1_rej')?.status, 'rejected');
+});
+
+test('D1, D2, D4 CLI E2E: guide, models, subcommand --help, start --resume, list, show, events, Orca exit 5', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'call-cli-v21-cli-e2e-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cwd = join(dir, 'project');
+  const binDir = join(dir, 'bin');
+  const cfgDir = join(dir, 'config');
+  const dbPath = join(dir, 'state.sqlite3');
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(cfgDir, { recursive: true });
+
+  execFileSync('git', ['init', '-q'], { cwd });
+  writeFileSync(join(cwd, 'README.md'), 'hello\n');
+  execFileSync('git', ['add', 'README.md'], { cwd });
+  execFileSync('git', ['-c', 'user.name=F', '-c', 'user.email=f@e.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init'], { cwd });
+
+  const modelCount = 52;
+  const acpWrapper = `
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+const count = ${modelCount};
+const models = Array.from({ length: count }, (_, i) => ({
+  value: 'model-' + String(i).padStart(2, '0'),
+  label: i === 51 ? 'Special Alpha Model' : 'Model ' + i,
+}));
+let sid = 'acp-native-round-1';
+rl.on('line', line => {
+  const req = JSON.parse(line);
+  const reply = result => console.log(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }));
+  if (req.method === 'initialize') {
+    reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } } });
+  } else if (req.method === 'session/new') {
+    reply({ sessionId: sid, configOptions: [{ id: 'model', category: 'model', currentValue: 'model-00', options: models }] });
+  } else if (req.method === 'session/load') {
+    sid = req.params.sessionId;
+    reply({ sessionId: sid, configOptions: [{ id: 'model', category: 'model', currentValue: 'model-00', options: models }] });
+  } else if (req.method === 'session/prompt') {
+    const txt = req.params.prompt[0].text;
+    console.log(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reply:' + (txt.includes('round-two') ? 'R2' : 'R1') } } } }));
+    reply({ stopReason: 'end_turn' });
+  } else if (req.method === 'session/close') {
+    reply({});
+  }
+});
+`;
+  const wrapperJs = join(binDir, 'mock-hermes.mjs');
+  writeFileSync(wrapperJs, acpWrapper);
+  const hermesShim = join(binDir, 'hermes');
+  writeFileSync(hermesShim, [
+    '#!/bin/sh',
+    'if [ "$1" = "--version" ]; then',
+    '  echo "Hermes Agent v1.0.3 (2026.9.24)"',
+    '  exit 0',
+    'fi',
+    'exec ' + [process.execPath, wrapperJs].map(shellQuote).join(' '),
+    '',
+  ].join('\n'));
+  chmodSync(hermesShim, 0o755);
+
+  const cleanEnv: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !HOST_SESSION_VARS.test(name) && !name.startsWith('CALL_CLI_')),
+  );
+  cleanEnv.PATH = binDir + delimiter + (cleanEnv.PATH ?? '');
+  cleanEnv.HOME = dir;
+  cleanEnv.CALL_CLI_DB = dbPath;
+  cleanEnv.CALL_CLI_CONFIG_DIR = cfgDir;
+
+  // Subcommand --help returns command-specific JSON rather than falling back to guide.
+  const helpRes = await runCli(['start', '--help', '--json'], cleanEnv);
+  assert.equal(helpRes.code, 0);
+  const helpJson = JSON.parse(helpRes.stdout) as { command: string; usage: string; options: string[] };
+  assert.equal(helpJson.command, 'start');
+  assert.ok(helpJson.options.includes('--resume'));
+  assert.ok(helpJson.options.includes('--timeout'));
+
+  // guide default vs --all, alias dedup & --me agy rejection.
+  const guideRes = await runCli(['guide', '--me', 'agy', '--json'], cleanEnv);
+  assert.equal(guideRes.code, 0);
+  const guideJson = JSON.parse(guideRes.stdout) as { members: Array<{ member: string; readonly_enforcement: string; installation: { kind: string; version?: string } }> };
+  assert.equal(guideJson.members.some(m => m.member === 'agy' || m.member === 'antigravity'), false);
+  const hermesGuide = guideJson.members.find(m => m.member === 'hermes');
+  assert.ok(hermesGuide);
+  assert.equal(hermesGuide.readonly_enforcement, 'permission_gated');
+  assert.equal(hermesGuide.installation.version, '1.0.3');
+  assert.ok(guideJson.members.every(m => m.installation.kind === 'installed' || m.installation.kind === 'bundled'));
+
+  const selfReject = await runCli(['cast', 'ask', cwd, 'hi', '--me', 'agy', '--to', 'antigravity', '--json'], cleanEnv);
+  assert.equal(selfReject.code, 2);
+  assert.match(selfReject.stdout, /Choose a member different from --me/);
+
+  // models boundary tests: --limit 0 (reject), 50 (truncated), 51 (limit=total-1), 52 (not truncated), --query, --all.
+  const m0 = await runCli(['models', 'hermes', '--limit', '0', '--json'], cleanEnv);
+  assert.equal(m0.code, 2);
+  const mDef = await runCli(['models', 'hermes', '--json'], cleanEnv);
+  assert.equal(mDef.code, 0);
+  const mDefJson = JSON.parse(mDef.stdout) as { total: number; truncated: boolean; models: unknown[] };
+  assert.equal(mDefJson.total, 52);
+  assert.equal(mDefJson.truncated, true);
+  assert.equal(mDefJson.models.length, 50);
+
+  const m52 = await runCli(['models', 'hermes', '--limit', '52', '--json'], cleanEnv);
+  assert.equal(JSON.parse(m52.stdout).truncated, false);
+  const mQ = await runCli(['models', 'hermes', '--query', 'Alpha', '--json'], cleanEnv);
+  assert.equal(JSON.parse(mQ.stdout).models.length, 1);
+
+  // Orca guard with ORCA_AGENT_SESSION_ID (without ORCA_DISPATCH_ID) exits 5 on write.
+  const orcaBlocked = await runCli(['start', 'work', cwd, 'blocked', '--to', 'hermes', '--json'], {
+    ...cleanEnv,
+    ORCA_AGENT_SESSION_ID: 'orca_session_id:test',
+  });
+  assert.equal(orcaBlocked.code, 5);
+
+  // Start round 1 (write), wait via watch, inspect via list/show/events, block unclosed resume, close, then resume round 2!
+  const s1 = await runCli(['start', 'work', cwd, 'round-one', '--to', 'hermes', '--timeout', '30', '--json'], cleanEnv);
+  assert.equal(s1.code, 0, s1.stdout + s1.stderr);
+  const id1 = (JSON.parse(s1.stdout) as { task_id: string }).task_id;
+  const w1 = await runCli(['watch', id1, '--until', 'done', '--timeout', '20', '--json'], cleanEnv);
+  assert.equal(w1.code, 0);
+
+  const listUnclosed = await runCli(['list', '--json'], cleanEnv);
+  assert.equal(listUnclosed.code, 0);
+  const listJson = JSON.parse(listUnclosed.stdout) as { tasks: Array<{ task_id: string; holds_writer_lock: boolean }> };
+  assert.equal(listJson.tasks.length, 1);
+  assert.equal(listJson.tasks[0].task_id, id1);
+  assert.equal(listJson.tasks[0].holds_writer_lock, true);
+
+  const show1 = await runCli(['show', id1, '--json'], cleanEnv);
+  assert.equal(show1.code, 0);
+  const showJson = JSON.parse(show1.stdout) as { response: string; native_id: string; holds_writer_lock: boolean; readonly_enforcement: string };
+  assert.equal(showJson.response, 'reply:R1');
+  assert.equal(showJson.native_id, 'acp-native-round-1');
+  assert.equal(showJson.holds_writer_lock, true);
+  assert.equal(showJson.readonly_enforcement, 'permission_gated');
+
+  const evBad = await runCli(['events', id1, '--limit', '501', '--json'], cleanEnv);
+  assert.equal(evBad.code, 2);
+  const ev1 = await runCli(['events', id1, '--after', '0', '--limit', '1', '--json'], cleanEnv);
+  assert.equal(ev1.code, 0);
+  const ev1Json = JSON.parse(ev1.stdout) as { events: Array<{ seq: number }>; next_after: number; has_more: boolean };
+  assert.equal(ev1Json.events.length, 1);
+  assert.equal(ev1Json.has_more, true);
+
+  const resumeBlocked = await runCli(['start', 'work', cwd, 'round-two', '--resume', id1, '--json'], cleanEnv);
+  assert.equal(resumeBlocked.code, 2);
+  assert.match(resumeBlocked.stdout, /Close parent task first/);
+
+  const close1 = await runCli(['close', id1, '--json'], cleanEnv);
+  assert.equal(close1.code, 0);
+  assert.equal(JSON.parse(close1.stdout).readonly_enforcement, 'permission_gated');
+
+  const s2 = await runCli(['start', 'work', cwd, 'round-two', '--resume', id1, '--json'], cleanEnv);
+  assert.equal(s2.code, 0, s2.stdout + s2.stderr);
+  const id2 = (JSON.parse(s2.stdout) as { task_id: string }).task_id;
+  await runCli(['watch', id2, '--until', 'done', '--timeout', '20', '--json'], cleanEnv);
+  const show2 = await runCli(['show', id2, '--json'], cleanEnv);
+  const show2Json = JSON.parse(show2.stdout) as { round: number; parent: string; response: string };
+  assert.equal(show2Json.round, 2);
+  assert.equal(show2Json.parent, id1);
+  assert.equal(show2Json.response, 'reply:R2');
+  const close2 = await runCli(['close', id2, '--json'], cleanEnv);
+  assert.equal(close2.code, 0);
 });

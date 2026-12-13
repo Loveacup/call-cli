@@ -8,10 +8,16 @@ import { asList, asObject, asString, type Delivery, type Installation, type Mana
 import { Wire, type WireOptions } from './wire.js';
 
 const exec = promisify(execFile);
+const READ_ONLY_TOOL_KINDS = new Set(['read', 'search', 'fetch', 'think']);
+
+export function parseVersion(output: string): string | undefined {
+  return /(?:^|[^\d.])v?(\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?)\b/i.exec(output)?.[1];
+}
+
 export async function executable(binary: string, env: NodeJS.ProcessEnv): Promise<Installation> {
   try {
     const { stdout, stderr } = await exec(binary, ['--version'], { env, timeout: 4000, maxBuffer: 64 * 1024 });
-    const version = /\b\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?\b/.exec(stdout + '\n' + stderr)?.[0];
+    const version = parseVersion(stdout + '\n' + stderr);
     return { kind: 'installed', version };
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return { kind: 'not_found' };
@@ -140,9 +146,22 @@ export class AcpSession implements ManagedSession {
         const id = 'permission_' + frame.id;
         const tool = asObject(params.toolCall);
         this.emit({ kind: 'permission_requested', id, text: asString(tool.title) });
-        const allowed = asList(params.options).map(asObject).find(option => option.kind === 'allow_once');
-        const outcome = this.options.env.CALL_CLI_ACCESS === 'write' && typeof allowed?.optionId === 'string'
-          ? { outcome: 'selected', optionId: allowed.optionId } : { outcome: 'cancelled' };
+        const options = asList(params.options).map(asObject);
+        const allowOnce = options.find(option => option.kind === 'allow_once');
+        const rejectOnce = options.find(option => option.kind === 'reject_once');
+        const toolKind = asString(tool.kind);
+        const isRead = this.options.access === 'read' || this.options.env.CALL_CLI_ACCESS === 'read';
+        let outcome: Record<string, unknown>;
+        if (!isRead && (this.options.access === 'write' || this.options.env.CALL_CLI_ACCESS === 'write')) {
+          outcome = typeof allowOnce?.optionId === 'string'
+            ? { outcome: 'selected', optionId: allowOnce.optionId } : { outcome: 'cancelled' };
+        } else if (toolKind && READ_ONLY_TOOL_KINDS.has(toolKind) && typeof allowOnce?.optionId === 'string') {
+          outcome = { outcome: 'selected', optionId: allowOnce.optionId };
+        } else if (typeof rejectOnce?.optionId === 'string') {
+          outcome = { outcome: 'selected', optionId: rejectOnce.optionId };
+        } else {
+          outcome = { outcome: 'cancelled' };
+        }
         this.wire.reply(frame.id, { outcome });
         this.emit({ kind: 'permission_resolved', id });
       } else this.wire.refuse(frame.id);
@@ -210,8 +229,11 @@ export class AcpSession implements ManagedSession {
   }
 
   observeUser(text: string): boolean {
+    const trimmed = text.trim();
+    const steered = trimmed.startsWith('/steer ') ? trimmed.slice(7).trim() : null;
     for (const [id, original] of this.activeInputs) {
-      if (original.trim() === text.trim()) {
+      const expected = original.trim();
+      if (expected === trimmed || (steered !== null && expected === steered)) {
         this.activeInputs.delete(id);
         this.emit({ kind: 'user_message', input_id: id });
         return true;
@@ -228,7 +250,7 @@ export class AcpSession implements ManagedSession {
     this.finishedTools.clear();
     const turn = this.wire.rpc('session/prompt', {
       sessionId: this.id, prompt: [{ type: 'text', text }],
-    }, 900_000).then(result => {
+    }, 0).then(result => {
       const reason = asString(result.stopReason);
       if (!reason) throw new CliError('ACP prompt ended without a stop reason');
       this.emit({ kind: 'turn_done', text: reason });
@@ -242,7 +264,7 @@ export class AcpSession implements ManagedSession {
   }
 
   async deliver(text: string, inputId: string, when: 'now' | 'interrupt'): Promise<Delivery> {
-    if (this.tier === 'T1_live_steer' && this.profile.steer && this.running) {
+    if (when === 'now' && this.tier === 'T1_live_steer' && this.profile.steer && this.running) {
       this.remember(text, inputId);
       try {
         const outcome = await this.profile.steer(this, text, inputId, when);
@@ -253,11 +275,20 @@ export class AcpSession implements ManagedSession {
         throw error;
       }
     }
-    if (when === 'now') return { landed: 'rejected',
-      reason: this.tier === 'T1_live_steer' ? 'No native turn is active' : 'T2 runtime has no hot steer. Use intervene.' };
-    if (!this.loadSupported) return { landed: 'rejected', reason: 'ACP loadSession unavailable' };
+    if (when === 'now') {
+      return {
+        landed: 'rejected',
+        reason: this.tier === 'T1_live_steer' ? 'No native turn is active' : 'T2 runtime has no hot steer. Use intervene.',
+      };
+    }
+    if (this.tier === 'T2_cancel_resume') {
+      if (!this.loadSupported) return { landed: 'rejected', reason: 'ACP loadSession unavailable' };
+      if (this.running) await this.abort();
+      await this.openNative(this.id);
+      await this.prompt(text, inputId);
+      return { landed: 'prompted' };
+    }
     if (this.running) await this.abort();
-    await this.openNative(this.id);
     await this.prompt(text, inputId);
     return { landed: 'prompted' };
   }

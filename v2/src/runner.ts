@@ -16,7 +16,14 @@ export interface RunTaskOptions {
   registry?: Pick<Registry, 'get'>;
   questionWaitMs?: number;
   deadlineMs?: number;
+  idleTimeoutMs?: number;
 }
+
+const ACTIVITY_EVENTS = new Set([
+  'text_delta', 'tool_call_started', 'tool_call_finished', 'reasoning',
+  'cwd_write', 'usage_update', 'user_message', 'plan_update',
+  'permission_requested', 'permission_resolved', 'runtime_ready',
+]);
 
 function cooldownPeriod(): number {
   const value = Number(process.env.CALL_CLI_COOLDOWN_SECONDS ?? 180);
@@ -26,6 +33,17 @@ function cooldownPeriod(): number {
 function questionWaitPeriod(env: NodeJS.ProcessEnv, override?: number): number {
   const value = override ?? (env.CALL_CLI_QUESTION_WAIT_MS !== undefined ? Number(env.CALL_CLI_QUESTION_WAIT_MS) : 180_000);
   return Number.isFinite(value) && value >= 0 && value <= 3_600_000 ? value : 180_000;
+}
+
+function boundedMs(override: number | undefined, rawEnv: string | undefined, fallback: number): number;
+function boundedMs(override: number | undefined, rawEnv: string | undefined, fallback: number | null): number | null;
+function boundedMs(override: number | undefined, rawEnv: string | undefined, fallback: number | null): number | null {
+  if (override !== undefined && Number.isFinite(override) && override > 0) return override;
+  if (rawEnv !== undefined) {
+    const value = Number(rawEnv);
+    if (Number.isFinite(value) && value > 0 && value <= 86_400_000) return value;
+  }
+  return fallback;
 }
 
 export async function runTask(
@@ -58,10 +76,13 @@ export async function runTask(
   let workspace: WorkspaceMonitor | undefined;
   let poll: ReturnType<typeof setInterval> | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let questionPoll: ReturnType<typeof setTimeout> | undefined;
   let changes: ReturnType<typeof waitForDatabase>;
   let commandWork: Promise<void> | undefined;
   let redactor = new Redactor([]);
+  const idleTimeoutMs = boundedMs(options.idleTimeoutMs, env.CALL_CLI_IDLE_TIMEOUT_MS, 900_000);
+  const hardDeadlineMs = boundedMs(options.deadlineMs, env.CALL_CLI_MAX_RUNTIME_MS, background ? null : 300_000);
   const redact = (value: string) => redactor.clean(value);
   const done = Promise.withResolvers<void>();
   const attempt = randomUUID();
@@ -78,6 +99,7 @@ export async function runTask(
     if (command?.question_id && event.kind === 'user_message') event.id = command.question_id;
     const seq = store.event(task, event);
     if (seq === null) return;
+    if (ACTIVITY_EVENTS.has(event.kind)) resetIdle();
     pulse.apply(event, seq);
     if (event.kind === 'text_delta' && event.text && output.length < 512 * 1024) output += event.text;
     if (event.kind === 'user_message' && command &&
@@ -104,6 +126,13 @@ export async function runTask(
     done.resolve();
   };
 
+  const resetIdle = () => {
+    clearTimeout(idleTimer);
+    if (!closing) {
+      idleTimer = setTimeout(() => fail(new Error('Task exceeded idle inactivity timeout')), idleTimeoutMs);
+    }
+  };
+
   const maybeDone = () => {
     clearTimeout(questionPoll);
     if (!initialSettled || commandRunning || closing) return;
@@ -125,32 +154,35 @@ export async function runTask(
     const active = session;
     if (!active || !store.dispatch(task, command.id)) return;
     pending.set(command.id, command);
+    const interrupts = command.kind !== 'steer';
+    const previousGeneration = generation;
     try {
       if (command.kind === 'answer' && (!command.question_id || !pulse.questionIds().includes(command.question_id))) {
         store.settle(task, command.id, 'rejected', 'Question is no longer pending');
+        pending.delete(command.id);
         return;
       }
       if (command.kind === 'steer' && active.tier !== 'T1_live_steer') {
         store.settle(task, command.id, 'rejected', 'T2 runtime has no hot steer. Use intervene.');
+        pending.delete(command.id);
         return;
       }
-      if (initialSettled && command.kind !== 'steer') {
+      if (initialSettled && interrupts) {
         task = store.nextTurn(task, 'continuation');
+        generation++;
         await active.prompt(command.body, command.id);
         questionWaitUntil = Date.now() + questionWaitMs;
         return;
       }
-      const t2 = active.tier === 'T2_cancel_resume' && command.kind !== 'steer';
-      const previousGeneration = generation;
-      if (t2) {
-        generation++;
+      if (interrupts) {
         task = store.nextTurn(task, 'cancel_and_resume');
+        generation++;
       }
       const result = await active.deliver(command.body, command.id, command.kind === 'steer' ? 'now' : 'interrupt');
       if (result.landed === 'rejected') {
         store.settle(task, command.id, 'rejected', redact(result.reason ?? 'Native refusal'));
         pending.delete(command.id);
-        if (t2) {
+        if (interrupts) {
           generation = previousGeneration;
           if (initialPromptDone) {
             if (hasInitialPromptError && !closing) fail(initialPromptError);
@@ -160,14 +192,16 @@ export async function runTask(
             }
           }
         }
-      } else if (t2) {
+      } else if (interrupts) {
         initialSettled = true;
         questionWaitUntil = Date.now() + questionWaitMs;
       }
     } catch (error) {
       store.settle(task, command.id, 'unsent', redact(error instanceof Error ? error.message : String(error)));
       pending.delete(command.id);
-      if (generation) fail(error);
+      if (interrupts && generation > previousGeneration && !closing && !store.task(task.id).close_requested) {
+        fail(error);
+      }
     }
   };
 
@@ -202,8 +236,10 @@ export async function runTask(
   process.on('SIGINT', onSignal);
 
   try {
-    deadline = setTimeout(() => fail(new Error('Task exceeded its execution deadline')),
-      options.deadlineMs ?? (background ? 900_000 : 290_000));
+    resetIdle();
+    if (hardDeadlineMs !== null) {
+      deadline = setTimeout(() => fail(new Error('Task exceeded its execution deadline')), hardDeadlineMs);
+    }
     const member = registry.get(task.member);
     const secrets = new SecretStore().inject({ ...env, CALL_CLI_ACCESS: task.access }, member.refs);
     const values = Object.keys(member.refs).flatMap(name => secrets[name] ? [secrets[name]] : []).sort((a, b) => b.length - a.length);
@@ -223,8 +259,8 @@ export async function runTask(
     check();
     shutdownConfirmed = false;
     const opening = member.runtime.open({
-      cwd: task.cwd, env: secrets, model: task.model ?? undefined, effort: task.effort ?? undefined,
-      mode: task.mode ?? undefined, resume, observe,
+      cwd: task.cwd, env: secrets, access: task.access, model: task.model ?? undefined,
+      effort: task.effort ?? undefined, mode: task.mode ?? undefined, resume, observe,
     });
     void opening.catch(() => { shutdownConfirmed = true; });
     void opening.then(active => { if (closing) return active.dispose(); }, () => undefined).catch(() => undefined);
@@ -255,6 +291,7 @@ export async function runTask(
   } finally {
     closing = true;
     clearInterval(poll);
+    clearTimeout(idleTimer);
     clearTimeout(deadline);
     clearTimeout(questionPoll);
     changes?.close();

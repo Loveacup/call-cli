@@ -101,7 +101,7 @@ export function oarRuntime(runtime: Runtime): ManagedRuntime {
     },
     async live(env) {
       const installed = await available(env);
-      const options = { env: overlay(env), timeoutMs: 6000 };
+      const options = { env: overlay(env), timeoutMs: 25000 };
       const [auth, usage] = await Promise.allSettled([
         runtime.authStatus?.(installed, options),
         runtime.accountUsage?.(installed, options),
@@ -111,8 +111,12 @@ export function oarRuntime(runtime: Runtime): ManagedRuntime {
     },
     async open(options: OpenOptions) {
       const installed = await available(options.env);
+      const childEnv = overlay(options.env);
+      if (runtime.id === 'codex' && options.access === 'read') {
+        childEnv.OAR_CODEX_SANDBOX = 'read-only';
+      }
       const session = await runtime.session(installed, {
-        cwd: options.cwd, env: overlay(options.env), model: options.model, effort: options.effort,
+        cwd: options.cwd, env: childEnv, model: options.model, effort: options.effort,
         resume: options.resume,
       });
       const inputs = new Map<string, string>();

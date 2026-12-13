@@ -5,6 +5,7 @@ const lines = createInterface({ input: process.stdin });
 const id = 'native-test-session';
 let pending;
 let loaded = false;
+let permissionResults = [];
 
 function send(message) {
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
@@ -25,6 +26,14 @@ function complete(stopReason = 'end_turn') {
 
 lines.on('line', line => {
   const request = JSON.parse(line);
+  if (request.id != null && !request.method) {
+    permissionResults.push(request.result);
+    if (permissionResults.length === 10 && pending != null) {
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(permissionResults) } });
+      complete();
+    }
+    return;
+  }
   const reply = result => send({ id: request.id, result });
   switch (request.method) {
     case 'initialize':
@@ -44,14 +53,33 @@ lines.on('line', line => {
     case 'session/prompt': {
       const text = request.params.prompt[0].text;
       if (mode === 'hermes' && text.startsWith('/steer ') && pending != null) {
-        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⏩ Steer queued for the active turn: ' + text.slice(7) } });
-        user(text.slice(7));
+        const body = text.slice(7);
+        if (body.startsWith('redirect-only:')) {
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Redirected the active turn with your correction.' } });
+        } else {
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⏩ Steer queued for the active turn: ' + body } });
+          if (!body.startsWith('notice-only:')) user(body);
+        }
         reply({ stopReason: 'end_turn' });
         complete();
+      } else if (text === 'REQUEST_PERMISSIONS') {
+        pending = request.id;
+        permissionResults = [];
+        const kinds = ['read', 'search', 'fetch', 'think', 'edit', 'delete', 'execute', 'move', 'other', undefined];
+        kinds.forEach((kind, index) => {
+          const options = kind === 'other'
+            ? [{ optionId: 'allow', kind: 'allow_once' }]
+            : [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'reject', kind: 'reject_once' }];
+          send({
+            id: 'perm_' + index,
+            method: 'session/request_permission',
+            params: { toolCall: { title: 'tool-' + (kind ?? 'missing'), ...(kind ? { kind } : {}) }, options },
+          });
+        });
       } else {
         pending = request.id;
         user(text);
-        if (loaded) complete();
+        if (loaded || text.startsWith('finish:')) complete();
       }
       break;
     }

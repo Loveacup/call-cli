@@ -1,11 +1,9 @@
 import { lstatSync, watch, type FSWatcher } from 'node:fs';
 import { isAbsolute, join, normalize, relative, sep } from 'node:path';
-import { workingStamps, type FileStamp } from './snapshot.js';
+import { gitRoot, gitWorkingStamps, IGNORED_DIRECTORIES, workingStamps, type FileStamp } from './snapshot.js';
 import type { RuntimeEvent } from './types.js';
 
 type Stamps = Record<string, FileStamp>;
-
-const excludedDirectories = new Set(['.git', 'node_modules', '.venv', '__pycache__']);
 
 function changed(a?: FileStamp, b?: FileStamp): boolean {
   return a?.mtime !== b?.mtime || a?.size !== b?.size || a?.mode !== b?.mode;
@@ -18,7 +16,7 @@ function missing(error: unknown): boolean {
 function trackedPath(root: string, name: string): string | null {
   const item = relative(root, join(root, normalize(name)));
   if (!item || isAbsolute(item) || item === '..' || item.startsWith('..' + sep)) return null;
-  if (item.split(sep).some(part => excludedDirectories.has(part))) return null;
+  if (item.split(sep).some(part => IGNORED_DIRECTORIES.has(part))) return null;
   return item;
 }
 
@@ -36,6 +34,7 @@ interface MonitorOptions {
 export class WorkspaceMonitor {
   private known: Stamps;
   private readonly dirty = new Set<string>();
+  private readonly gitRepoRoot: string | null;
   private readonly sampleEveryMs: number;
   private readonly debounceMs: number;
   private readonly report: (error: unknown) => void;
@@ -46,10 +45,15 @@ export class WorkspaceMonitor {
   private closed = false;
 
   constructor(readonly root: string, readonly observe: (event: RuntimeEvent) => void, options: MonitorOptions = {}) {
-    this.sampleEveryMs = options.sampleEveryMs ?? 1500;
+    this.gitRepoRoot = gitRoot(root);
+    this.sampleEveryMs = options.sampleEveryMs ?? (this.gitRepoRoot ? 3000 : 1500);
     this.debounceMs = options.debounceMs ?? 70;
     this.report = options.onError ?? (() => {});
-    this.known = workingStamps(root);
+    this.known = this.snapshot();
+  }
+
+  private snapshot(): Stamps {
+    return this.gitRepoRoot ? gitWorkingStamps(this.root, this.gitRepoRoot) : workingStamps(this.root);
   }
 
   start(): void {
@@ -114,7 +118,7 @@ export class WorkspaceMonitor {
 
   flush(): void {
     if (this.closed) return;
-    if (this.fullScan) {
+    if (this.gitRepoRoot || this.fullScan) {
       this.reconcile();
       return;
     }
@@ -128,7 +132,7 @@ export class WorkspaceMonitor {
     if (this.closed) return;
     let next: Stamps;
     try {
-      next = workingStamps(this.root);
+      next = this.snapshot();
     } catch (error) {
       this.report(error);
       return;

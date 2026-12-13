@@ -115,8 +115,18 @@ interface Action {
   accepted?: boolean;
 }
 
+function parseQueryInt(url: URL, name: string, min: number, max: number, label: string): string | undefined {
+  const raw = url.searchParams.get(name);
+  if (raw === null) return undefined;
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw new RequestError('Invalid ' + label);
+  }
+  return raw;
+}
+
 const startFlags = ['allow-dirty', 'allow-nested', 'force'];
-const startValues = ['to', 'me', 'model', 'effort', 'mode'];
+const startValues = ['to', 'me', 'model', 'effort', 'mode', 'resume'];
 
 async function route(request: IncomingMessage): Promise<Action | null> {
   const url = new URL(request.url ?? '/', 'http://localhost');
@@ -125,9 +135,20 @@ async function route(request: IncomingMessage): Promise<Action | null> {
   if (url.pathname === '/v1/doctor' && method === 'GET') {
     return { args: ['doctor', ...(url.searchParams.get('live') === 'true' ? ['--live'] : [])], timeout: 45000 };
   }
+  if (url.pathname === '/v1/tasks' && method === 'GET') {
+    const allParam = url.searchParams.get('all');
+    if (allParam !== null && allParam !== 'true' && allParam !== 'false') {
+      throw new RequestError('Invalid all parameter');
+    }
+    const limitParam = parseQueryInt(url, 'limit', 1, 200, 'list limit');
+    return {
+      args: ['list', ...(allParam === 'true' ? ['--all'] : []), ...(limitParam !== undefined ? ['--limit=' + limitParam] : [])],
+      timeout: 10000,
+    };
+  }
   if (url.pathname === '/v1/tasks' && method === 'POST') {
     const body = await payload(request);
-    onlyFields(body, ['scene', 'cwd', 'task', ...startValues, ...startFlags]);
+    onlyFields(body, ['scene', 'cwd', 'task', ...startValues, 'timeout', ...startFlags]);
     const scene = stringField(body, 'scene')!;
     const cwd = stringField(body, 'cwd')!;
     const text = stringField(body, 'task')!;
@@ -136,11 +157,25 @@ async function route(request: IncomingMessage): Promise<Action | null> {
       const value = stringField(body, name, false);
       return value ? ['--' + name + '=' + value] : [];
     });
+    if (body.timeout !== undefined) {
+      const timeoutVal = typeof body.timeout === 'number'
+        ? (Number.isFinite(body.timeout) && body.timeout > 0 ? String(body.timeout) : undefined)
+        : stringField(body, 'timeout', false);
+      if (!timeoutVal) throw new RequestError('Invalid timeout');
+      options.push('--timeout=' + timeoutVal);
+    }
     options.push(...startFlags.filter(name => isFlag(body, name)).map(name => '--' + name));
     return { args: ['start', ...options, '--', scene, cwd, text], timeout: 35000, accepted: true };
   }
 
-  const task = /^\/v1\/tasks\/([^/]+)\/(watch|pulse|control|close)$/.exec(url.pathname);
+  const singleTask = /^\/v1\/tasks\/([^/]+)$/.exec(url.pathname);
+  if (singleTask) {
+    if (!taskIdPattern.test(singleTask[1])) throw new RequestError('Unknown hub route', 404);
+    if (method !== 'GET') throw new RequestError('Unsupported method', 405);
+    return { args: ['show', singleTask[1]], timeout: 10000 };
+  }
+
+  const task = /^\/v1\/tasks\/([^/]+)\/(watch|pulse|control|close|events)$/.exec(url.pathname);
   if (!task || !taskIdPattern.test(task[1])) throw new RequestError('Unknown hub route', 404);
   const [, id, action] = task;
   if (action === 'watch' && method === 'GET') {
@@ -150,6 +185,14 @@ async function route(request: IncomingMessage): Promise<Action | null> {
     return { args: ['watch', id, '--until=' + until, '--timeout=' + timeout], timeout: timeout * 1000 + 5000 };
   }
   if (action === 'pulse' && method === 'GET') return { args: ['pulse', id], timeout: 5000 };
+  if (action === 'events' && method === 'GET') {
+    const afterParam = parseQueryInt(url, 'after', 0, Number.MAX_SAFE_INTEGER, 'events after');
+    const limitParam = parseQueryInt(url, 'limit', 1, 500, 'events limit');
+    return {
+      args: ['events', id, ...(afterParam !== undefined ? ['--after=' + afterParam] : []), ...(limitParam !== undefined ? ['--limit=' + limitParam] : [])],
+      timeout: 10000,
+    };
+  }
   if (action === 'close' && method === 'POST') {
     const body = await payload(request);
     onlyFields(body, ['abandon']);

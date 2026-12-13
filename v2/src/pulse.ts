@@ -196,6 +196,10 @@ export class Pulse {
     return [...this.questions.keys()];
   }
 
+  pendingQuestions(): Array<{ id: string; text: string }> {
+    return [...this.questions.entries()].map(([id, text]) => ({ id, text }));
+  }
+
   nextTransition(now: number): number {
     const times = [
       this.lastEventAt + this.policy.stalledMs,
@@ -208,6 +212,7 @@ export class Pulse {
   frame(task: Task, signal: Signal, now: number) {
     const shape = this.shape(now);
     const next = terminal(task) ? 'close' : actions[shape];
+    const first = this.pendingQuestions()[0];
     return {
       task_id: task.id,
       member: task.member,
@@ -220,6 +225,7 @@ export class Pulse {
       cwd_writes_recent: [...this.writes.values()].filter(at => now - at < this.policy.recentMs).length,
       last_stage: terminal(task) ? task.status : this.stage,
       pending_questions: this.questionIds(),
+      question_preview: first ? first.id + ': ' + first.text : null,
       suggested_action: next,
       next_hint: 'call-cli ' + ({
         close: 'close', answer: 'answer', steer_narrow_scope: 'steer', inspect_transport: 'doctor', watch: 'watch',
@@ -237,7 +243,24 @@ export function foldPulse(task: Task, rows: EventRow[]): Pulse {
 export type PulseFrame = ReturnType<Pulse['frame']>;
 
 export function compactFrame(frame: PulseFrame): string {
-  const output = { ...frame, pending_questions: frame.pending_questions.slice(0, 2) };
+  const output: PulseFrame = { ...frame, pending_questions: frame.pending_questions.slice(0, 2) };
+  if (output.question_preview !== null && Buffer.byteLength(JSON.stringify(output)) > 499) {
+    const chars = [...output.question_preview];
+    let lo = 0;
+    let hi = Math.max(0, chars.length - 1);
+    let best = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const candidate = mid > 0 ? chars.slice(0, mid).join('') + '...' : null;
+      if (Buffer.byteLength(JSON.stringify({ ...output, question_preview: candidate })) <= 499) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    output.question_preview = best > 0 ? chars.slice(0, best).join('') + '...' : null;
+  }
   for (const field of ['last_stage', 'next_hint', 'member'] as const) {
     while (Buffer.byteLength(JSON.stringify(output)) > 499 && output[field].length) {
       output[field] = [...output[field]].slice(0, -1).join('');

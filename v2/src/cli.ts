@@ -7,12 +7,12 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { authorize, CliError, cooldownScope, SecretStore } from './guard.js';
-import { closeReport, receipt } from './ledger.js';
+import { closeReport, coordinationLedger, receipt } from './ledger.js';
 import { compactFrame, foldPulse, terminal } from './pulse.js';
 import { Remote } from './remote.js';
 import { serveHub } from './serve.js';
-import { asObject } from './runtimes/types.js';
-import { configDir, Registry } from './registry.js';
+import { asObject, readonlyEnforcement } from './runtimes/types.js';
+import { ALIASES, configDir, Registry } from './registry.js';
 import { runTask } from './runner.js';
 import { compose, scenes } from './scenes.js';
 import { collectGitDiff, takeSnapshot } from './snapshot.js';
@@ -21,18 +21,47 @@ import type { CommandKind, Task } from './types.js';
 import { parseSignals, waitForDatabase, watchTask } from './watch.js';
 
 const valueOptions = new Set(['bind', 'me', 'to', 'model', 'effort', 'diff', 'resume', 'remote', 'mode',
-  'until', 'timeout', 'command-id', 'question-id']);
-const flags = new Set(['json', 'live', 'allow-dirty', 'allow-nested', 'force', 'abandon', 'help']);
+  'until', 'timeout', 'command-id', 'question-id', 'after', 'limit', 'query']);
+const flags = new Set(['json', 'live', 'allow-dirty', 'allow-nested', 'force', 'abandon', 'help', 'all']);
 const allowed: Record<string, string> = {
-  guide: 'me', doctor: 'live', models: 'mode',
-  cast: 'to me model effort diff resume allow-nested force mode',
-  start: 'to me model effort remote allow-dirty allow-nested force mode',
-  watch: 'until timeout', pulse: '', steer: 'command-id', intervene: 'command-id',
-  answer: 'question-id command-id', close: 'abandon', serve: 'bind',
+  guide: 'me all',
+  doctor: 'live',
+  models: 'mode query limit all',
+  cast: 'to me model effort diff resume allow-nested force mode timeout',
+  start: 'to me model effort remote allow-dirty allow-nested force mode resume timeout',
+  watch: 'until timeout',
+  pulse: '',
+  list: 'all limit remote',
+  show: '',
+  events: 'after limit',
+  steer: 'command-id',
+  intervene: 'command-id',
+  answer: 'question-id command-id',
+  close: 'abandon',
+  serve: 'bind',
+};
+
+const commandHelp: Record<string, { usage: string; description: string }> = {
+  guide: { usage: 'call-cli guide [--me <member>] [--all] [--json]', description: 'List available members, scenes, tiers, and commands.' },
+  doctor: { usage: 'call-cli doctor [--live] [--json]', description: 'Check runtime installations, SOPS secrets, and optional live probes.' },
+  models: { usage: 'call-cli models <member> [--mode <mode>] [--query <substr>] [--limit <n>] [--all] [--json]', description: 'Discover models supported by a member.' },
+  cast: { usage: 'call-cli cast <scene> <cwd> <task|@file> [--to <member>] [--me <member>] [--model <id>] [--effort <lvl>] [--diff <ref>] [--resume <task_id>] [--mode <mode>] [--timeout <sec>] [--force] [--allow-nested] [--json]', description: 'Run a synchronous read-only consultation.' },
+  start: { usage: 'call-cli start <scene> <cwd> <task|@file> [--to <member>] [--me <member>] [--model <id>] [--effort <lvl>] [--resume <task_id>] [--remote <alias>] [--mode <mode>] [--timeout <sec>] [--allow-dirty] [--force] [--allow-nested] [--json]', description: 'Reserve and launch a supervised background task.' },
+  watch: { usage: 'call-cli watch <task_id> [--until <signals>] [--timeout <sec>] [--json]', description: 'Wait for a milestone, question, churn, done, or timeout pulse frame.' },
+  pulse: { usage: 'call-cli pulse [<task_id>] [--json]', description: 'Inspect current pulse frame for one task or all active tasks.' },
+  list: { usage: 'call-cli list [--all] [--limit <n>] [--remote <alias>] [--json]', description: 'List unclosed tasks (or all tasks with --all) newest first.' },
+  show: { usage: 'call-cli show <task_id> [--json]', description: 'Read-only full inspection of an active or terminal task without closing it.' },
+  events: { usage: 'call-cli events <task_id> [--after <seq>] [--limit <n>] [--json]', description: 'Read incremental persisted runtime events for a task.' },
+  steer: { usage: 'call-cli steer <task_id> <text> [--command-id <id>] [--json]', description: 'Send live hot steering to a T1 active turn.' },
+  intervene: { usage: 'call-cli intervene <task_id> <text> [--command-id <id>] [--json]', description: 'Interrupt and redirect a task turn, or continue after turn end.' },
+  answer: { usage: 'call-cli answer <task_id> <text> --question-id <qid> [--command-id <id>] [--json]', description: 'Answer a pending CALLCLI_QUESTION or permission prompt.' },
+  close: { usage: 'call-cli close <task_id> [--abandon] [--json]', description: 'Audit workspace changes, release writer lock, and return close report.' },
+  serve: { usage: 'call-cli serve [--bind <host:port>] [--json]', description: 'Start the HTTP remote task hub.' },
 };
 
 function parse(args: string[]) {
   const [command, ...rest] = args;
+  const explicitCommand = Boolean(command && !command.startsWith('-'));
   const values = new Map<string, string>();
   const positionals: string[] = [];
   let positionalOnly = false;
@@ -54,9 +83,40 @@ function parse(args: string[]) {
   const name = !command || command === '--help' || command === '--json' ? 'guide' : command;
   if (!Object.hasOwn(allowed, name)) throw new CliError('Unknown command ' + name);
   for (const key of values.keys()) {
-    if (!['json', 'help', ...allowed[name].split(' ')].includes(key)) throw new CliError('Unsupported --' + key + ' for ' + name);
+    if (!['json', 'help', ...allowed[name].split(' ').filter(Boolean)].includes(key)) {
+      throw new CliError('Unsupported --' + key + ' for ' + name);
+    }
   }
-  return { name, values, positionals, json: command === '--json' || values.has('json') };
+  return { name, explicitCommand, values, positionals, json: command === '--json' || values.has('json') };
+}
+
+function parseIntOption(raw: string, label: string, min: number, max: number): number {
+  if (!/^\d+$/.test(raw)) throw new CliError('Invalid ' + label + ' (expected ' + min + '..' + max + ')');
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new CliError('Invalid ' + label + ' (expected ' + min + '..' + max + ')');
+  }
+  return value;
+}
+
+function parseTimeoutSeconds(raw: string, maxSeconds: number): number {
+  const trimmed = raw.trim();
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) {
+    throw new CliError('Invalid timeout (expected positive number <= ' + maxSeconds + 's)');
+  }
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value <= 0 || value > maxSeconds) {
+    throw new CliError('Invalid timeout (expected positive number <= ' + maxSeconds + 's)');
+  }
+  return value;
+}
+
+function resolveRuntimeId(memberName: string): string {
+  try {
+    return new Registry().get(memberName).runtime.id;
+  } catch {
+    return ALIASES.get(memberName) ?? memberName;
+  }
 }
 
 function display(value: unknown, json: boolean): void {
@@ -80,15 +140,25 @@ function processInfo() {
   return { node: process.version, platform: process.platform };
 }
 
-async function guide(registry: Registry, caller: string | undefined) {
-  const members = await Promise.all(registry.list().map(async member => ({
-    member: member.id, runtime: member.runtime.id, tier: member.tier,
-    installation: await member.runtime.installation(process.env).catch(() => ({ kind: 'error' })),
+async function guide(registry: Registry, caller: string | undefined, showAll = false) {
+  const canonicalCaller = caller ? (ALIASES.get(caller) ?? caller) : undefined;
+  const allMembers = await Promise.all(registry.list().map(async member => ({
+    member: member.id,
+    runtime: member.runtime.id,
+    tier: member.tier,
+    aliases: member.aliases,
+    readonly_enforcement: readonlyEnforcement(member.runtime.id),
+    installation: await member.runtime.installation(process.env).catch(() => ({ kind: 'error' as const })),
   })));
+  const members = allMembers.filter(member => {
+    if (member.member === canonicalCaller) return false;
+    if (showAll) return true;
+    return member.installation.kind === 'installed' || member.installation.kind === 'bundled';
+  });
   return {
     ...processInfo(),
     me: caller ?? null,
-    members: members.filter(member => member.member !== caller),
+    members,
     scenes: [...scenes().values()].map(({ prompt: _prompt, ...scene }) => scene),
     tiers: {
       T1_live_steer: 'Steer during an active native turn',
@@ -108,7 +178,15 @@ async function doctor(registry: Registry, live: boolean) {
     const diagnostic = live && ready && member.runtime.live
       ? await member.runtime.live(clean).catch(() => ({ login: { status: 'probe_failed' }, account_usage: null }))
       : { login: null, account_usage: null };
-    return { member: member.id, tier: member.tier, installation, ...diagnostic as object };
+    return {
+      member: member.id,
+      runtime: member.runtime.id,
+      tier: member.tier,
+      aliases: member.aliases,
+      readonly_enforcement: readonlyEnforcement(member.runtime.id),
+      installation,
+      ...diagnostic as object,
+    };
   }));
   return { ...processInfo(), live, sops: new SecretStore().readiness(), members };
 }
@@ -121,14 +199,18 @@ async function launch(store: Store, registry: Registry, name: 'start' | 'cast', 
   const env = authorize(scene.access, options.has('allow-nested'));
   if (name === 'cast' && scene.access !== 'read') throw new CliError('Use start for a write scene');
   const task = taskInput(args[2]);
+  const maxSeconds = name === 'cast' ? 3600 : 86400;
+  const timeoutSeconds = options.has('timeout') ? parseTimeoutSeconds(options.get('timeout')!, maxSeconds) : undefined;
+  const timeoutMs = timeoutSeconds !== undefined ? Math.round(timeoutSeconds * 1000) : undefined;
   const remoteAlias = options.get('remote');
   if (remoteAlias) {
     const remote = new Remote(remoteAlias);
-    const body: Record<string, string | boolean> = { scene: scene.id, cwd: args[1], task };
-    for (const key of ['to', 'me', 'model', 'effort', 'mode']) {
+    const body: Record<string, string | boolean | number> = { scene: scene.id, cwd: args[1], task };
+    for (const key of ['to', 'me', 'model', 'effort', 'mode', 'resume']) {
       const value = options.get(key);
       if (value) body[key] = value;
     }
+    if (timeoutSeconds !== undefined) body.timeout = timeoutSeconds;
     for (const key of ['allow-dirty', 'allow-nested', 'force']) body[key] = options.has(key);
     const reply = await remote.request('/v1/tasks', { body, timeout: 40000 });
     process.exitCode = reply.exit;
@@ -148,9 +230,15 @@ async function launch(store: Store, registry: Registry, name: 'start' | 'cast', 
   if (member.tier === 'T3_oneshot' && (name !== 'cast' || parent)) {
     throw new CliError('T3 members accept only new read-only cast tasks');
   }
-  if (parent && (!terminal(parent) || !parent.native_id || parent.scene !== scene.id ||
-      parent.member !== member.id || parent.cwd !== cwd || parent.round >= scene.maxRounds)) {
-    throw new CliError('Resume requires a compatible terminal task within the scene round limit');
+  if (parent) {
+    const parentCanonicalMember = ALIASES.get(parent.member) ?? parent.member;
+    if (!terminal(parent) || !parent.native_id || parent.scene !== scene.id ||
+        parentCanonicalMember !== member.id || parent.cwd !== cwd || parent.round >= scene.maxRounds) {
+      throw new CliError('Resume requires a compatible terminal task within the scene round limit');
+    }
+    if (scene.access === 'write' && !store.isReleased(parent.id)) {
+      throw new CliError('Close parent task first before resuming write task');
+    }
   }
   const model = options.get('model') ?? parent?.model ?? member.model ?? null;
   const effort = options.get('effort') ?? parent?.effort ?? member.effort ?? null;
@@ -172,8 +260,9 @@ async function launch(store: Store, registry: Registry, name: 'start' | 'cast', 
   });
 
   if (name === 'cast') {
-    const result = await runTask(store, store.adopt(reserved.id, process.pid), env, false, parent?.native_id ?? undefined);
-    const report = store.release(result.id, row => closeReport(store, row));
+    const result = await runTask(store, store.adopt(reserved.id, process.pid), env, false,
+      parent?.native_id ?? undefined, { deadlineMs: timeoutMs ?? 300_000 });
+    const report = store.release(result.id, row => closeReport(store, row, member.runtime.id));
     if (result.status !== 'completed' || report.guard.readonly_violation_files.length) process.exitCode = 1;
     return { ...report, member: result.member, tier: result.tier };
   }
@@ -181,8 +270,11 @@ async function launch(store: Store, registry: Registry, name: 'start' | 'cast', 
   try {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '__runner', reserved.id, String(process.pid)], {
       cwd, env: {
-        ...env, CALL_CLI_DB: store.path, CALL_CLI_CONFIG_DIR: configDir(),
+        ...env,
+        CALL_CLI_DB: store.path,
+        CALL_CLI_CONFIG_DIR: configDir(),
         CALL_CLI_SOPS_FILE: env.CALL_CLI_SOPS_FILE ? resolve(env.CALL_CLI_SOPS_FILE) : undefined,
+        ...(timeoutMs !== undefined ? { CALL_CLI_MAX_RUNTIME_MS: String(timeoutMs) } : {}),
       }, detached: true, stdio: 'ignore', windowsHide: true,
     });
     await once(child, 'spawn');
@@ -191,7 +283,7 @@ async function launch(store: Store, registry: Registry, name: 'start' | 'cast', 
       tier: member.tier, runner_pid: child.pid, next_hint: 'call-cli watch ' + reserved.id };
   } catch (error) {
     store.finish(reserved, 'failed', null, 'Background runner could not start');
-    store.release(reserved.id, row => closeReport(store, row));
+    store.release(reserved.id, row => closeReport(store, row, member.runtime.id));
     throw error;
   }
 }
@@ -263,9 +355,80 @@ async function closeTask(store: Store, id: string, abandon: boolean) {
     }
     if (!terminal(task)) throw new CliError('Runner has not confirmed shutdown');
   }
-  const report = store.release(id, row => closeReport(store, row), abandon);
+  const report = store.release(id, row => closeReport(store, row, resolveRuntimeId(row.member)), abandon);
   if (report.guard.readonly_violation_files.length || task.status === 'failed') process.exitCode = 1;
   return report;
+}
+
+function showTask(store: Store, id: string) {
+  const task = store.task(id);
+  const rows = store.events(task.id);
+  const pulse = foldPulse(task, rows);
+  const response = terminal(task)
+    ? task.response
+    : rows.flatMap(row => row.event.kind === 'text_delta' && typeof row.event.text === 'string'
+        ? [row.event.text] : []).join('');
+  return {
+    task_id: task.id,
+    scene: task.scene,
+    member: task.member,
+    tier: task.tier,
+    model: task.model,
+    effort: task.effort,
+    mode: task.mode,
+    cwd: task.cwd,
+    access: task.access,
+    status: task.status,
+    round: task.round,
+    turn: task.turn,
+    parent: task.parent,
+    created_at: task.created_at,
+    finished_at: task.finished_at,
+    shutdown_confirmed: Boolean(task.shutdown_confirmed),
+    close_requested: Boolean(task.close_requested),
+    holds_writer_lock: store.holdsWriterLock(task.id),
+    readonly_enforcement: readonlyEnforcement(resolveRuntimeId(task.member)),
+    pending_questions: pulse.pendingQuestions(),
+    pulse: pulse.frame(task, 'pulse', Date.now()),
+    ledger: coordinationLedger(store, task),
+    response,
+    error: task.error,
+    native_id: task.native_id,
+  };
+}
+
+async function listTasksAction(store: Store, opts: Map<string, string>) {
+  const all = opts.has('all');
+  const limit = opts.has('limit') ? parseIntOption(opts.get('limit')!, 'list limit', 1, 200) : 50;
+  const remoteAlias = opts.get('remote');
+  if (remoteAlias) {
+    const remote = new Remote(remoteAlias);
+    const query = new URLSearchParams({ all: String(all), limit: String(limit) });
+    const reply = await remote.request('/v1/tasks?' + query);
+    process.exitCode = reply.exit;
+    return reply.result;
+  }
+  const { rows, has_more } = store.listTasks(all, limit);
+  return {
+    tasks: rows.map(({ task, holds_writer_lock }) => ({
+      task_id: task.id,
+      scene: task.scene,
+      member: task.member,
+      access: task.access,
+      status: task.status,
+      cwd: task.cwd,
+      holds_writer_lock,
+      round: task.round,
+      turn: task.turn,
+      parent: task.parent,
+      created_at: task.created_at,
+      finished_at: task.finished_at,
+      pending_questions_count: foldPulse(task, store.events(task.id)).questionIds().length,
+    })),
+    all,
+    limit,
+    has_more,
+  };
 }
 
 async function remoteAction(alias: string, name: string, args: string[], opts: Map<string, string>, json: boolean) {
@@ -287,6 +450,20 @@ async function remoteAction(alias: string, name: string, args: string[], opts: M
       requireCount(args, 1);
       reply = await remote.request(root + '/pulse');
       break;
+    case 'show':
+      requireCount(args, 1);
+      reply = await remote.request(root);
+      break;
+    case 'events': {
+      requireCount(args, 1);
+      const after = opts.has('after')
+        ? parseIntOption(opts.get('after')!, 'events after', 0, Number.MAX_SAFE_INTEGER) : 0;
+      const limit = opts.has('limit')
+        ? parseIntOption(opts.get('limit')!, 'events limit', 1, 500) : 100;
+      const query = new URLSearchParams({ after: String(after), limit: String(limit) });
+      reply = await remote.request(root + '/events?' + query);
+      break;
+    }
     case 'close':
       requireCount(args, 1);
       reply = await remote.request(root + '/close', { body: { abandon: opts.has('abandon') } });
@@ -330,18 +507,25 @@ async function main(): Promise<void> {
     const store = new Store();
     try {
       const task = store.adopt(args[1], Number(args[2]));
-      await runTask(store, task, process.env, true);
+      const resume = task.parent ? store.task(task.parent).native_id ?? undefined : undefined;
+      await runTask(store, task, process.env, true, resume);
     } finally {
       store.dispose();
     }
     return;
   }
-  const { name, values, positionals, json } = parse(args);
+  const { name, explicitCommand, values, positionals, json } = parse(args);
+  if (values.has('help') && explicitCommand) {
+    const info = commandHelp[name];
+    const options = allowed[name].split(' ').filter(Boolean).concat(['json', 'help']).map(opt => '--' + opt);
+    display({ command: name, ...info, options }, json);
+    return;
+  }
   if (name === 'guide' || name === 'doctor' || values.has('help')) {
     requireCount(positionals, 0);
     const registry = new Registry();
     display(name === 'doctor' && !values.has('help') ? await doctor(registry, values.has('live')) :
-      await guide(registry, values.get('me')), json);
+      await guide(registry, values.get('me'), values.has('all')), json);
     return;
   }
   if (name === 'serve') {
@@ -351,15 +535,35 @@ async function main(): Promise<void> {
   }
   if (name === 'models') {
     requireCount(positionals, 1);
+    const showAll = values.has('all');
+    const limit = values.has('limit') ? parseIntOption(values.get('limit')!, 'models limit', 1, 10000) : 50;
+    const query = values.get('query')?.trim().toLowerCase();
     const registry = new Registry();
     const member = registry.get(positionals[0]);
-    display({ member: member.id, tier: member.tier, models: await registry.models(member, process.cwd(),
-      values.get('mode')) }, json);
+    const discovered = await registry.models(member, process.cwd(), values.get('mode'));
+    const filtered = query
+      ? discovered.filter(item =>
+          item.id.toLowerCase().includes(query) ||
+          (item.displayName?.toLowerCase().includes(query) ?? false))
+      : discovered;
+    const total = filtered.length;
+    const sliced = showAll ? filtered : filtered.slice(0, limit);
+    const truncated = sliced.length < total;
+    display({
+      member: member.id,
+      tier: member.tier,
+      total,
+      truncated,
+      models: sliced,
+      next_hint: truncated
+        ? 'Use --query <substr> to filter or --limit <n> / --all to expand.'
+        : 'Pass --model <id> to cast or start.',
+    }, json);
     return;
   }
   const store = new Store();
   try {
-    const localOnly = name === 'start' || name === 'cast';
+    const localOnly = name === 'start' || name === 'cast' || name === 'list';
     const alias = !localOnly && positionals.length ? store.route(positionals[0]) : undefined;
     if (alias) {
       await remoteAction(alias, name, positionals, values, json);
@@ -379,6 +583,19 @@ async function main(): Promise<void> {
       requireCount(positionals, 0, 1);
       const frame = (task: Task) => foldPulse(task, store.events(task.id)).frame(task, 'pulse', Date.now());
       result = positionals.length ? frame(store.task(positionals[0])) : store.active().map(frame);
+    } else if (name === 'list') {
+      requireCount(positionals, 0);
+      result = await listTasksAction(store, values);
+    } else if (name === 'show') {
+      requireCount(positionals, 1);
+      result = showTask(store, positionals[0]);
+    } else if (name === 'events') {
+      requireCount(positionals, 1);
+      const after = values.has('after')
+        ? parseIntOption(values.get('after')!, 'events after', 0, Number.MAX_SAFE_INTEGER) : 0;
+      const limit = values.has('limit')
+        ? parseIntOption(values.get('limit')!, 'events limit', 1, 500) : 100;
+      result = store.eventsPage(positionals[0], after, limit);
     } else if (name === 'close') {
       requireCount(positionals, 1);
       result = await closeTask(store, positionals[0], values.has('abandon'));

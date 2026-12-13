@@ -100,6 +100,174 @@ class HermesPluginTest(unittest.TestCase):
         self.assertEqual(parsed["result"], {"commands": ["guide"]})
         self.assertNotIn("stderr", parsed)
 
+    def test_register_binds_ctx_and_start_auto_dispatches_async_watch_without_heartbeat(self):
+        registered = {}
+
+        class FakeCtx:
+            def __init__(self):
+                self.calls = []
+
+            def get_config(self, key, default=False):
+                return True if key == "enabled" else default
+
+            def register_tool(self, **kwargs):
+                registered.update(kwargs)
+
+            def dispatch_tool(self, name, params):
+                self.calls.append((name, params))
+                return {"pid": 4321}
+
+        ctx = FakeCtx()
+        self.plugin.register(ctx)
+        self.assertEqual(registered["name"], "call_cli")
+        self.assertTrue(registered["check_fn"]())
+
+        fake_completed = subprocess.CompletedProcess(
+            args=["call-cli-v2", "start", "--json"],
+            returncode=0,
+            stdout=json.dumps({"task_id": "cc_0123456789abcdef", "status": "queued"}),
+            stderr="",
+        )
+        with mock.patch.object(self.plugin.subprocess, "run", return_value=fake_completed):
+            raw = registered["handler"]({
+                "action": "start",
+                "scene": "work",
+                "cwd": "/tmp/repo",
+                "prompt": "Fix bug",
+                "resume": "cc_fedcba9876543210",
+                "timeout": 1200,
+                "allow_nested": True,
+            })
+        parsed = json.loads(raw)
+        self.assertTrue(parsed["ok"])
+        self.assertTrue(parsed["watcher"]["started"])
+        self.assertEqual(parsed["watcher"]["dispatch"], {"pid": 4321})
+        self.assertEqual(len(ctx.calls), 1)
+        tool_name, params = ctx.calls[0]
+        self.assertEqual(tool_name, "terminal")
+        self.assertEqual(params["workdir"], "/tmp/repo")
+        self.assertTrue(params["background"])
+        self.assertTrue(params["notify"])
+        self.assertNotIn("heartbeat", params)
+        self.assertIn("cc_0123456789abcdef", params["command"])
+        self.assertIn("--until question,churn,done", params["command"])
+        self.assertIn("--timeout 3600", params["command"])
+
+    def test_start_async_watch_false_and_fail_safe_dispatch_failures(self):
+        fake_completed = subprocess.CompletedProcess(
+            args=["call-cli-v2", "start", "--json"],
+            returncode=0,
+            stdout=json.dumps({"task_id": "cc_0123456789abcdef", "status": "queued"}),
+            stderr="",
+        )
+        with mock.patch.object(self.plugin.subprocess, "run", return_value=fake_completed):
+            skipped = json.loads(self.plugin.handle({
+                "action": "start", "scene": "ask", "cwd": "/tmp", "prompt": "Hi", "async_watch": False,
+            }))
+        self.assertTrue(skipped["ok"])
+        self.assertEqual(skipped["watcher"], {"started": False, "skipped": True})
+
+        with mock.patch.object(self.plugin.subprocess, "run", return_value=fake_completed):
+            no_ctx = json.loads(self.plugin.handle({
+                "action": "start", "scene": "ask", "cwd": "/tmp", "prompt": "Hi",
+            }))
+        self.assertTrue(no_ctx["ok"])
+        self.assertFalse(no_ctx["watcher"]["started"])
+
+        class FailingCtx:
+            def dispatch_tool(self, _name, _params):
+                raise RuntimeError("terminal offline")
+
+        with mock.patch.object(self.plugin.subprocess, "run", return_value=fake_completed):
+            errored = json.loads(self.plugin.handle({
+                "action": "start", "scene": "ask", "cwd": "/tmp", "prompt": "Hi",
+            }, ctx=FailingCtx()))
+        self.assertTrue(errored["ok"])
+        self.assertFalse(errored["watcher"]["started"])
+        self.assertIn("RuntimeError: terminal offline", errored["watcher"]["error"])
+
+        class PlainTextCtx:
+            def dispatch_tool(self, _name, _params):
+                return "started-non-json-token"
+
+        with mock.patch.object(self.plugin.subprocess, "run", return_value=fake_completed):
+            plain = json.loads(self.plugin.handle({
+                "action": "start", "scene": "ask", "cwd": "/tmp", "prompt": "Hi",
+            }, ctx=PlainTextCtx()))
+        self.assertTrue(plain["ok"])
+        self.assertTrue(plain["watcher"]["started"])
+        self.assertEqual(plain["watcher"]["dispatch"], "started-non-json-token")
+
+    def test_watch_async_default_and_sync_timeout_clamp(self):
+        class CaptureCtx:
+            def __init__(self):
+                self.calls = []
+
+            def dispatch_tool(self, name, params):
+                self.calls.append((name, params))
+                return json.dumps({"session": "bg_1"})
+
+        ctx = CaptureCtx()
+        async_res = json.loads(self.plugin.handle({
+            "action": "watch", "task_id": "cc_0123456789abcdef", "cwd": "/tmp/w",
+        }, ctx=ctx))
+        self.assertTrue(async_res["ok"])
+        self.assertTrue(async_res["async"])
+        self.assertEqual(ctx.calls[0][0], "terminal")
+        self.assertTrue(ctx.calls[0][1]["background"])
+        self.assertTrue(ctx.calls[0][1]["notify"])
+        self.assertNotIn("heartbeat", ctx.calls[0][1])
+        self.assertIn("--timeout=3600", ctx.calls[0][1]["command"])
+
+        fake_watch = subprocess.CompletedProcess(
+            args=["call-cli-v2", "watch"],
+            returncode=0,
+            stdout=json.dumps({"signal": "done"}),
+            stderr="",
+        )
+        with mock.patch.object(self.plugin.subprocess, "run", return_value=fake_watch) as mock_run:
+            sync_res = json.loads(self.plugin.handle({
+                "action": "watch", "task_id": "cc_0123456789abcdef", "sync": True, "timeout": 3600,
+            }, ctx=ctx))
+        self.assertTrue(sync_res["ok"])
+        called_cmd = mock_run.call_args.args[0]
+        self.assertIn("--timeout=180", called_cmd)
+        self.assertEqual(mock_run.call_args.kwargs["timeout"], 195.0)
+
+        bad_timeout = json.loads(self.plugin.handle({
+            "action": "watch", "task_id": "cc_0123456789abcdef", "sync": True, "timeout": -5,
+        }))
+        self.assertFalse(bad_timeout["ok"])
+
+    def test_new_actions_and_filter_options(self):
+        fake_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps({"ok": True}), stderr="")
+        with mock.patch.object(self.plugin.subprocess, "run", return_value=fake_ok) as mock_run:
+            for args in [
+                {"action": "list", "all": True, "limit": 25},
+                {"action": "show", "task_id": "cc_0123456789abcdef"},
+                {"action": "events", "task_id": "cc_0123456789abcdef", "after": 10, "limit": 50},
+                {"action": "models", "member": "omp", "query": "claude", "limit": 20, "all": False},
+                {"action": "guide", "all": True},
+            ]:
+                parsed = json.loads(self.plugin.handle(args))
+                self.assertTrue(parsed["ok"])
+            cmds = [call.args[0] for call in mock_run.call_args_list]
+        self.assertIn("list", cmds[0])
+        self.assertIn("--limit=25", cmds[0])
+        self.assertIn("--all", cmds[0])
+        self.assertIn("show", cmds[1])
+        self.assertIn("events", cmds[2])
+        self.assertIn("--after=10", cmds[2])
+        self.assertIn("--limit=50", cmds[2])
+        self.assertIn("models", cmds[3])
+        self.assertIn("--query=claude", cmds[3])
+        self.assertIn("--limit=20", cmds[3])
+        self.assertIn("--all", cmds[4])
+
+        enum_actions = self.plugin.SCHEMA["parameters"]["properties"]["action"]["enum"]
+        for action in ("list", "show", "events"):
+            self.assertIn(action, enum_actions)
+
 
 if __name__ == "__main__":
     unittest.main()

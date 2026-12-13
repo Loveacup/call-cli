@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CliError, SecretStore } from './guard.js';
+import { CliError, isOrcaContext, SecretStore } from './guard.js';
 import { configDir } from './registry.js';
 import { asObject, asString } from './runtimes/types.js';
 
@@ -39,7 +39,7 @@ export class Remote {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (token) headers.authorization = 'Bearer ' + token;
     if (process.env.CALL_CLI_DEPTH) headers['x-call-cli-depth'] = process.env.CALL_CLI_DEPTH;
-    if (process.env.ORCA_DISPATCH_ID) headers['x-call-cli-orca'] = '1';
+    if (isOrcaContext(process.env)) headers['x-call-cli-orca'] = '1';
     if (parameters.body) headers['content-type'] = 'application/json';
     let response: Response;
     try {

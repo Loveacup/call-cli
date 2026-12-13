@@ -205,6 +205,30 @@ export class Store {
     return row;
   }
 
+  isReleased(id: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM release_fences WHERE task_id=?').get(id));
+  }
+
+  holdsWriterLock(id: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM writers WHERE task_id=?').get(id));
+  }
+
+  listTasks(all = false, limit = 50): { rows: Array<{ task: Task; holds_writer_lock: boolean }>; has_more: boolean } {
+    const raw = this.db.prepare(`
+      SELECT j.*, EXISTS(SELECT 1 FROM writers w WHERE w.task_id=j.id) AS holds_writer_lock
+      FROM jobs j LEFT JOIN release_fences r ON r.task_id=j.id
+      WHERE (? = 1 OR r.task_id IS NULL)
+      ORDER BY j.created_at DESC, j.rowid DESC
+      LIMIT ?
+    `).all(all ? 1 : 0, limit + 1) as unknown as Array<Task & { holds_writer_lock: number }>;
+    const has_more = raw.length > limit;
+    const rows = raw.slice(0, limit).map(({ holds_writer_lock, ...task }) => ({
+      task,
+      holds_writer_lock: Boolean(holds_writer_lock),
+    }));
+    return { rows, has_more };
+  }
+
   active(): Task[] {
     return this.db.prepare(`
       SELECT j.* FROM jobs j LEFT JOIN release_fences r ON r.task_id=j.id
@@ -218,16 +242,19 @@ export class Store {
     const started = processStart(process.pid);
     if (!started) throw new CliError('Cannot establish process identity');
     return this.transaction(() => {
+      if (input.parent) {
+        const parent = this.task(input.parent);
+        if (input.access === 'write' && !this.isReleased(parent.id)) {
+          throw new CliError('Close parent task first before resuming write task');
+        }
+        const resumed = this.db.prepare('SELECT id FROM jobs WHERE parent=? LIMIT 1').get(parent.id);
+        if (resumed) throw new CliError('Session round already resumed by ' + String(resumed.id));
+      }
       if (input.access === 'write') {
         const owners = this.db.prepare('SELECT cwd, task_id FROM writers').all() as unknown as
           Array<{ cwd: string; task_id: string }>;
         const other = owners.find(row => overlaps(row.cwd, cwd));
         if (other) throw new CliError('Writer already reserved: ' + other.task_id);
-      }
-      if (input.parent) {
-        const parent = this.task(input.parent);
-        const resumed = this.db.prepare('SELECT id FROM jobs WHERE parent=? LIMIT 1').get(parent.id);
-        if (resumed) throw new CliError('Session round already resumed by ' + String(resumed.id));
       }
       const id = 'cc_' + randomUUID().replaceAll('-', '').slice(0, 16);
       this.db.prepare(`
@@ -272,6 +299,25 @@ export class Store {
   events(id: string, after = 0): EventRow[] {
     return this.db.prepare('SELECT seq,payload FROM job_events WHERE task_id=? AND seq>? ORDER BY seq')
       .all(id, after).map(row => ({ seq: Number(row.seq), event: JSON.parse(String(row.payload)) as RuntimeEvent }));
+  }
+
+  eventsPage(id: string, after = 0, limit = 100): {
+    task_id: string;
+    events: Array<{ seq: number; turn: number; event: RuntimeEvent }>;
+    next_after: number;
+    has_more: boolean;
+  } {
+    this.task(id);
+    const raw = this.db.prepare('SELECT seq,turn,payload FROM job_events WHERE task_id=? AND seq>? ORDER BY seq LIMIT ?')
+      .all(id, after, limit + 1);
+    const has_more = raw.length > limit;
+    const events = raw.slice(0, limit).map(row => ({
+      seq: Number(row.seq),
+      turn: Number(row.turn),
+      event: JSON.parse(String(row.payload)) as RuntimeEvent,
+    }));
+    const next_after = events.length ? events[events.length - 1].seq : after;
+    return { task_id: id, events, next_after, has_more };
   }
 
   nextTurn(task: Task, reason: string): Task {

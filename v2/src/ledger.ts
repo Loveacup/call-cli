@@ -1,6 +1,8 @@
 import type { Command, EventRow, Task } from './types.js';
 import type { Store } from './store.js';
 import { Pulse } from './pulse.js';
+import { ALIASES } from './registry.js';
+import { readonlyEnforcement } from './runtimes/types.js';
 import { snapshotDiff, takeSnapshot, type Snapshot } from './snapshot.js';
 
 function commandEffect(command: Command, rows: EventRow[], task: Task): string {
@@ -45,20 +47,22 @@ export function coordinationLedger(store: Store, task: Task) {
   };
 }
 
-export function closeReport(store: Store, task: Task) {
+export function closeReport(store: Store, task: Task, runtimeId?: string) {
   const before = JSON.parse(task.before) as Snapshot;
   const after = takeSnapshot(task.cwd);
-  const guard = snapshotDiff(before, after, task.access === 'read');
+  const guard = snapshotDiff(before, after, task.access === 'read', task.cwd);
   const observed = store.events(task.id).flatMap(row => row.event.kind === 'cwd_write' && row.event.target
     ? [row.event.target] : []);
   if (task.access === 'read') {
     guard.readonly_violation_files = [...new Set([...guard.readonly_violation_files, ...observed])].sort();
   }
   guard.modified_files = [...new Set([...guard.modified_files, ...observed])].sort();
+  const enforcement = readonlyEnforcement(runtimeId ?? ALIASES.get(task.member) ?? task.member);
   return {
     task_id: task.id,
     status: task.status,
-    guard: { ...guard, shutdown_confirmed: Boolean(task.shutdown_confirmed) },
+    readonly_enforcement: enforcement,
+    guard: { ...guard, shutdown_confirmed: Boolean(task.shutdown_confirmed), readonly_enforcement: enforcement },
     ledger: coordinationLedger(store, task),
     error: task.error,
     response: task.response,

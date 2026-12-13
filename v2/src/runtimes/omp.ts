@@ -5,7 +5,9 @@ import { asObject, asString } from './types.js';
 
 export const ompProfile: AcpProfile = {
   id: 'omp', binary: 'omp', tier: 'T1_live_steer',
-  args: () => ['acp', '--auto-approve', '--allow-home'],
+  args: (_version, options) => options.access === 'write'
+    ? ['acp', '--auto-approve', '--allow-home']
+    : ['acp', '--allow-home'],
   supportsSteer: init => {
     const steering = asObject(init._meta).steering;
     return steering === true || asObject(steering).supported === true;

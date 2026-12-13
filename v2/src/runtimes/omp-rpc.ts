@@ -1,12 +1,13 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { CliError } from '../guard.js';
 import type { RuntimeEvent } from '../types.js';
-import { asList, asObject, asString, type ManagedSession, type ModelChoice, type OpenOptions } from './types.js';
+import { asList, asObject, asString, type Delivery, type ManagedSession, type ModelChoice, type OpenOptions } from './types.js';
 import { Wire } from './wire.js';
 
 export async function openOmpRpc(options: OpenOptions): Promise<ManagedSession> {
   const inputs = new Map<string, string>();
-  let active: ReturnType<typeof Promise.withResolvers<void>> | null = null;
+  let activeTurn: ReturnType<typeof Promise.withResolvers<void>> | null = null;
+  let activePromise: Promise<void> | null = null;
   let abortedTurn: Promise<void> | null = null;
   let closing = false;
   const emit = (event: Omit<RuntimeEvent, 'ts'>) => options.observe({ ...event, ts: Date.now() });
@@ -17,8 +18,8 @@ export async function openOmpRpc(options: OpenOptions): Promise<ManagedSession> 
       const terminal = asList(event.messages).map(asObject).findLast(item => item.role === 'assistant');
       const reason = asString(terminal?.stopReason) ?? 'end_turn';
       emit({ kind: 'turn_done', text: reason });
-      if (reason === 'error') active?.reject(new CliError(asString(terminal?.errorMessage) ?? 'OMP RPC turn failed'));
-      else active?.resolve();
+      if (reason === 'error') activeTurn?.reject(new CliError(asString(terminal?.errorMessage) ?? 'OMP RPC turn failed'));
+      else activeTurn?.resolve();
     } else if (type === 'message_update') {
       const delta = asObject(event.assistantMessageEvent);
       if (delta.type === 'text_delta') emit({ kind: 'text_delta', text: asString(delta.delta) });
@@ -41,7 +42,7 @@ export async function openOmpRpc(options: OpenOptions): Promise<ManagedSession> 
     }
   }, () => {
     if (!closing) emit({ kind: 'transport_exit' });
-    active?.reject(new CliError('OMP RPC transport disconnected'));
+    activeTurn?.reject(new CliError('OMP RPC transport disconnected'));
   });
   try {
     if (options.resume) await wire.omp('switch_session', { sessionPath: options.resume });
@@ -60,9 +61,13 @@ export async function openOmpRpc(options: OpenOptions): Promise<ManagedSession> 
     const models: ModelChoice[] = typeof model.provider === 'string' && typeof model.id === 'string'
       ? [{ id: model.provider + '/' + model.id, displayName: asString(model.name), default: true, efforts }]
       : [];
+    const abortTimeoutMs = () => {
+      const configured = Number(options.env.CALL_CLI_ABORT_TIMEOUT_MS);
+      return Number.isFinite(configured) && configured > 0 && configured <= 60_000 ? configured : 8000;
+    };
     const abort = async () => {
-      if (!active) return;
-      const current = active.promise;
+      const current = activePromise;
+      if (!current) return;
       abortedTurn = current;
       await wire.omp('abort');
       const timer = new AbortController();
@@ -70,7 +75,7 @@ export async function openOmpRpc(options: OpenOptions): Promise<ManagedSession> 
       try {
         ends = await Promise.race([
           current.then(() => true, () => true),
-          delay(8000, false, { signal: timer.signal }).catch(() => false),
+          delay(abortTimeoutMs(), false, { signal: timer.signal }).catch(() => false),
         ]);
       } finally {
         timer.abort();
@@ -79,35 +84,49 @@ export async function openOmpRpc(options: OpenOptions): Promise<ManagedSession> 
         throw new CliError('OMP RPC cancellation was not observed');
       }
     };
-    return {
+    const session: ManagedSession = {
       id, tier: 'T1_live_steer', models,
       async prompt(text, inputId) {
-        if (active) throw new CliError('OMP RPC turn already active');
+        if (activePromise) throw new CliError('OMP RPC turn already active');
         inputs.set(inputId, text);
         const turn = Promise.withResolvers<void>();
-        active = turn;
-        try {
-          await Promise.all([wire.omp('prompt', { message: text }, 900_000), turn.promise]);
-        } finally {
-          active = null;
-        }
+        activeTurn = turn;
+        const running = Promise.all([wire.omp('prompt', { message: text }, 0), turn.promise])
+          .then(() => undefined)
+          .finally(() => {
+            if (activeTurn === turn) activeTurn = null;
+            if (activePromise === running) activePromise = null;
+          });
+        activePromise = running;
+        return running;
       },
-      async deliver(text, inputId) {
-        if (!active) return { landed: 'rejected', reason: 'No OMP RPC turn is active' };
+      async deliver(text, inputId, when): Promise<Delivery> {
+        if (when === 'interrupt') {
+          if (activePromise) await abort();
+          await session.prompt(text, inputId);
+          return { landed: 'prompted' };
+        }
+        if (!activePromise) return { landed: 'rejected', reason: 'No OMP RPC turn is active' };
         inputs.set(inputId, text);
-        await wire.omp('steer', { message: text });
-        return { landed: 'steered' };
+        try {
+          await wire.omp('steer', { message: text });
+          return { landed: 'steered' };
+        } catch (error) {
+          inputs.delete(inputId);
+          throw error;
+        }
       },
       abort,
       async dispose() {
         closing = true;
         try {
-          if (active && abortedTurn !== active.promise) await abort().catch(() => undefined);
+          if (activePromise && abortedTurn !== activePromise) await abort().catch(() => undefined);
         } finally {
           await wire.close();
         }
       },
     };
+    return session;
   } catch (error) {
     await wire.close();
     throw error;

@@ -1,6 +1,7 @@
 export type Tier = 'T1_live_steer' | 'T2_cancel_resume' | 'T3_oneshot';
 export type Status = 'queued' | 'running' | 'completed' | 'failed' | 'abandoned';
 export type Access = 'read' | 'write';
+export type ReadonlyEnforcement = 'enforced' | 'permission_gated' | 'advisory_post_audit';
 export type CommandKind = 'steer' | 'intervene' | 'answer';
 export type CommandStatus = 'accepted' | 'dispatched' | 'observed_delivered' | 'rejected' | 'unsent';
 export type Shape = 'exploring' | 'progressing' | 'tool_churn' | 'stalled' | 'waiting_input';

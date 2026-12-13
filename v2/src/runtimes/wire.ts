@@ -6,7 +6,7 @@ import { asObject, asString } from './types.js';
 interface Pending {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 export interface ProcessEntry {
@@ -246,7 +246,7 @@ export class Wire {
     if (this.stopped) return;
     this.stopped = true;
     for (const item of this.pending.values()) {
-      clearTimeout(item.timer);
+      if (item.timer) clearTimeout(item.timer);
       item.reject(new Error(reason));
     }
     this.pending.clear();
@@ -258,7 +258,7 @@ export class Wire {
     const handler = id !== undefined && !frame.method ? this.pending.get(id) : undefined;
     if (handler && id !== undefined) {
       this.pending.delete(id);
-      clearTimeout(handler.timer);
+      if (handler.timer) clearTimeout(handler.timer);
       handler.resolve(frame);
     } else {
       this.onFrame(frame);
@@ -274,12 +274,18 @@ export class Wire {
     const id = ++this.sequence;
     if (this.stopped) return Promise.reject(new NativeError(method, undefined, 'transport disconnected'));
     return new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeout > 0 ? setTimeout(() => {
         this.pending.delete(id);
         reject(new NativeError(method, undefined, 'timed out'));
-      }, timeout);
+      }, timeout) : undefined;
       this.pending.set(id, { resolve, reject, timer });
-      this.send({ ...fields, id });
+      try {
+        this.send({ ...fields, id });
+      } catch (error) {
+        if (timer) clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error);
+      }
     }).then(asObject);
   }
 

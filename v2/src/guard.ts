@@ -11,14 +11,18 @@ export class CliError extends Error {
 
 export const HOST_SESSION_VARS = /^(ANTIGRAVITY_|CODEX_|CLAUDECODE$|CLAUDE_CODE_|ORCA_|HERMES_SESSION|PI_SESSION|OMP_SESSION)/;
 
+export function isOrcaContext(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.ORCA_DISPATCH_ID || env.ORCA_AGENT_SESSION_ID || env.ORCA_BOT_TOOLS_TOKEN);
+}
+
 export function authorize(access: 'read' | 'write', allowNested: boolean, env = process.env): NodeJS.ProcessEnv {
   const raw = env.CALL_CLI_DEPTH ?? '0';
   const depth = Number(raw);
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(depth) || depth >= Number.MAX_SAFE_INTEGER) {
     throw new CliError('Invalid CALL_CLI_DEPTH', 5);
   }
-  if (env.ORCA_DISPATCH_ID && access === 'write') {
-    throw new CliError('Orca dispatch cannot delegate write work through call-cli. Use Orca orchestration worker-start.', 5);
+  if (isOrcaContext(env) && access === 'write') {
+    throw new CliError('Orca dispatch/session cannot delegate write work through call-cli. Use Orca orchestration worker-start.', 5);
   }
   if (depth >= 1 && !allowNested) {
     throw new CliError('Maximum CALL_CLI_DEPTH reached. Use --allow-nested for explicit recursion.', 5);
