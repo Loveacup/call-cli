@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="440" viewBox="0 0 1100 440" role="img" aria-labelledby="arch-title arch-desc">
+<title id="arch-title">How call-cli routes a request</title>
+<desc id="arch-desc">Left: any peer CLI (Antigravity, Codex, OMP, Pi, Kiro, or Hermes through its async shell) calls the call-cli kernel. Inside the kernel the request forks by command. cast runs a synchronous read-only consultation (ask, check, review). start runs a supervised background task (plan, work): watch returns the next signal (milestone, question, churn, done); steer, intervene and answer act on the task and go back to watching; close audits the workspace with a Git snapshot. The kernel rests on no resident daemon and Node 24+, a node:sqlite WAL store, turn and release fences, and a fail-closed guard (exit 5). Right: each task runs in its own session on one executor, in parallel: Antigravity (single or swarm), Codex (read-only enforced), Pi and more through @botiverse/oar, or the native OMP, Hermes and Kiro adapters. A dashed branch shows the optional serve HTTP hub on another host, which needs a bearer token when bound beyond loopback.</desc>
+<defs>
+<marker id="ms" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#94A3B8"/></marker>
+<marker id="mc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#22D3EE"/></marker>
+<marker id="mv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#A78BFA"/></marker>
+<marker id="ml" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#475569"/></marker>
+</defs>
+<rect x="2" y="2" width="1096" height="436" rx="20" fill="#0B1220" stroke="#475569" stroke-width="2.5"/>
+<text x="96.0" y="52.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="37" font-weight="700" fill="#CBD5E1" text-anchor="middle">Callers</text>
+<rect id="peer-0" x="16" y="70" width="160" height="42" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="28.0" y="99.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="peer-0">Antigravity</text>
+<line x1="176.0" y1="91.0" x2="210.0" y2="232.0" stroke="#475569" stroke-width="2"/>
+<rect id="peer-1" x="16" y="122" width="160" height="42" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="28.0" y="151.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="peer-1">Codex</text>
+<line x1="176.0" y1="143.0" x2="210.0" y2="232.0" stroke="#475569" stroke-width="2"/>
+<rect id="peer-2" x="16" y="174" width="160" height="42" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="28.0" y="203.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="peer-2">OMP</text>
+<line x1="176.0" y1="195.0" x2="210.0" y2="232.0" stroke="#475569" stroke-width="2"/>
+<rect id="peer-3" x="16" y="226" width="160" height="42" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="28.0" y="255.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="peer-3">Pi</text>
+<line x1="176.0" y1="247.0" x2="210.0" y2="232.0" stroke="#475569" stroke-width="2"/>
+<rect id="peer-4" x="16" y="278" width="160" height="42" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="28.0" y="307.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="peer-4">Kiro</text>
+<line x1="176.0" y1="299.0" x2="210.0" y2="232.0" stroke="#475569" stroke-width="2"/>
+<rect id="peer-5" x="16" y="330" width="160" height="42" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="28.0" y="359.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="peer-5">Hermes</text>
+<text x="166.0" y="356.8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="16" font-weight="500" fill="#94A3B8" text-anchor="end" data-in="peer-5">async</text>
+<line x1="176.0" y1="351.0" x2="210.0" y2="232.0" stroke="#475569" stroke-width="2"/>
+<line x1="210.0" y1="232.0" x2="222.0" y2="232.0" stroke="#94A3B8" stroke-width="3" marker-end="url(#ms)"/>
+<rect id="kernel" x="224" y="16" width="582" height="408" rx="16" fill="#0F1A2C" stroke="#CBD5E1" stroke-width="2.5"/>
+<text x="244.0" y="60.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="37" font-weight="700" fill="#F8FAFC" text-anchor="start" data-in="kernel">call-cli</text>
+<text x="438.0" y="59.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="32" font-weight="600" fill="#94A3B8" text-anchor="start" data-in="kernel">kernel</text>
+<line x1="224.0" y1="232.0" x2="244.0" y2="232.0" stroke="#94A3B8" stroke-width="3"/>
+<circle cx="244" cy="232" r="6" fill="#CBD5E1"/>
+<path d="M244 232 V122 H260" fill="none" stroke="#22D3EE" stroke-width="3" marker-end="url(#mc)"/>
+<path d="M244 232 V212 H260" fill="none" stroke="#A78BFA" stroke-width="3" marker-end="url(#mv)"/>
+<rect id="cast" x="262" y="84" width="528" height="76" rx="12" fill="#08222B" stroke="#22D3EE" stroke-width="2.5"/>
+<text x="278.0" y="135.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="38" font-weight="700" fill="#22D3EE" text-anchor="start" data-in="cast">cast</text>
+<text x="392.0" y="113.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="500" fill="#94A3B8" text-anchor="start" data-in="cast">sync · read-only</text>
+<text x="392.0" y="146.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="27" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="cast">ask · check · review</text>
+<rect id="start" x="262" y="172" width="528" height="160" rx="12" fill="#1E1838" stroke="#A78BFA" stroke-width="2.5"/>
+<text x="278.0" y="224.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="38" font-weight="700" fill="#A78BFA" text-anchor="start" data-in="start">start</text>
+<text x="422.0" y="201.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="500" fill="#94A3B8" text-anchor="start" data-in="start">supervised · background</text>
+<text x="422.0" y="230.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="27" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="start">plan · work</text>
+<rect id="watch" x="278" y="244" width="118" height="38" rx="8" fill="#162033" stroke="#A78BFA" stroke-width="2"/>
+<text x="337.0" y="272.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#F8FAFC" text-anchor="middle" data-in="watch">watch</text>
+<rect id="act" x="448" y="244" width="326" height="38" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="611.0" y="271.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" fill="#F8FAFC" text-anchor="middle" data-in="act">steer · intervene · answer</text>
+<line x1="398.0" y1="256.0" x2="446.0" y2="256.0" stroke="#A78BFA" stroke-width="2.5" marker-end="url(#mv)"/>
+<line x1="446.0" y1="270.0" x2="398.0" y2="270.0" stroke="#A78BFA" stroke-width="2.5" marker-end="url(#mv)"/>
+<text x="280.0" y="315.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" font-weight="500" fill="#94A3B8" text-anchor="start" data-in="start">milestone · question · churn · done</text>
+<line x1="628.0" y1="309.0" x2="660.0" y2="309.0" stroke="#34D399" stroke-width="2.5" marker-end="url(#ms)"/>
+<rect id="close" x="662" y="292" width="112" height="32" rx="8" fill="#0B2A22" stroke="#34D399" stroke-width="2"/>
+<text x="718.0" y="315.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" fill="#34D399" text-anchor="middle" data-in="close">close</text>
+<rect id="base" x="262" y="344" width="528" height="68" rx="10" fill="#0B1424" stroke="#334155" stroke-width="2"/>
+<text x="278.0" y="371.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" font-weight="500" fill="#CBD5E1" text-anchor="start" data-in="base">Node 24+ · no resident daemon</text>
+<text x="774.0" y="371.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="20" font-weight="500" fill="#CBD5E1" text-anchor="end" data-in="base">node:sqlite WAL</text>
+<text x="278.0" y="400.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" font-weight="500" fill="#CBD5E1" text-anchor="start" data-in="base">Turn &amp; release fences</text>
+<text x="774.0" y="400.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" font-weight="600" fill="#F87171" text-anchor="end" data-in="base">Fail-closed guard · exit 5</text>
+<text x="961.0" y="52.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="37" font-weight="700" fill="#CBD5E1" text-anchor="middle">Executors</text>
+<line x1="790.0" y1="122.0" x2="820.0" y2="122.0" stroke="#22D3EE" stroke-width="3"/>
+<line x1="790.0" y1="212.0" x2="820.0" y2="212.0" stroke="#A78BFA" stroke-width="3"/>
+<rect id="g-oar" x="838" y="62" width="246" height="160" rx="12" fill="none" stroke="#334155" stroke-width="2"/>
+<text x="850.0" y="83.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="18" font-weight="500" fill="#94A3B8" text-anchor="start" data-in="g-oar">@botiverse/oar</text>
+<rect id="g-nat" x="838" y="230" width="246" height="130" rx="12" fill="none" stroke="#334155" stroke-width="2"/>
+<text x="850.0" y="251.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="18" font-weight="500" fill="#94A3B8" text-anchor="start" data-in="g-nat">native adapters</text>
+<rect id="ex-0" x="848" y="90" width="226" height="28" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="860.0" y="111.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="ex-0">Antigravity</text>
+<text x="1064.0" y="109.8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="16" font-weight="500" fill="#94A3B8" text-anchor="end" data-in="ex-0">swarm</text>
+<line x1="820.0" y1="104.0" x2="846.0" y2="104.0" stroke="#94A3B8" stroke-width="2" marker-end="url(#ms)"/>
+<rect id="ex-1" x="848" y="122" width="226" height="28" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="860.0" y="143.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="ex-1">Codex</text>
+<text x="1064.0" y="141.8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="16" font-weight="500" fill="#94A3B8" text-anchor="end" data-in="ex-1">read sandbox</text>
+<line x1="820.0" y1="136.0" x2="846.0" y2="136.0" stroke="#94A3B8" stroke-width="2" marker-end="url(#ms)"/>
+<rect id="ex-2" x="848" y="154" width="226" height="28" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="860.0" y="175.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="ex-2">Pi</text>
+<line x1="820.0" y1="168.0" x2="846.0" y2="168.0" stroke="#94A3B8" stroke-width="2" marker-end="url(#ms)"/>
+<rect id="ex-3" x="848" y="186" width="226" height="28" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="860.0" y="207.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#94A3B8" text-anchor="start" data-in="ex-3">+ more</text>
+<line x1="820.0" y1="200.0" x2="846.0" y2="200.0" stroke="#94A3B8" stroke-width="2" marker-end="url(#ms)"/>
+<rect id="ex-4" x="848" y="258" width="226" height="28" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="860.0" y="279.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="ex-4">OMP</text>
+<line x1="820.0" y1="272.0" x2="846.0" y2="272.0" stroke="#94A3B8" stroke-width="2" marker-end="url(#ms)"/>
+<rect id="ex-5" x="848" y="290" width="226" height="28" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="860.0" y="311.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="ex-5">Hermes</text>
+<line x1="820.0" y1="304.0" x2="846.0" y2="304.0" stroke="#94A3B8" stroke-width="2" marker-end="url(#ms)"/>
+<rect id="ex-6" x="848" y="322" width="226" height="28" rx="8" fill="#162033" stroke="#475569" stroke-width="2"/>
+<text x="860.0" y="343.6" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#F8FAFC" text-anchor="start" data-in="ex-6">Kiro</text>
+<line x1="820.0" y1="336.0" x2="846.0" y2="336.0" stroke="#94A3B8" stroke-width="2" marker-end="url(#ms)"/>
+<line x1="820.0" y1="104.0" x2="820.0" y2="336.0" stroke="#94A3B8" stroke-width="3"/>
+<line x1="820.0" y1="336.0" x2="820.0" y2="396.0" stroke="#475569" stroke-width="2" stroke-dasharray="6 5"/>
+<line x1="820.0" y1="396.0" x2="836.0" y2="396.0" stroke="#475569" stroke-width="2" marker-end="url(#ml)" stroke-dasharray="6 5"/>
+<rect id="serve" x="838" y="368" width="246" height="56" rx="10" fill="none" stroke="#94A3B8" stroke-width="2" stroke-dasharray="7 5"/>
+<text x="850.0" y="391.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="20" font-weight="700" fill="#CBD5E1" text-anchor="start" data-in="serve">serve hub</text>
+<text x="850.0" y="413.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="500" fill="#94A3B8" text-anchor="start" data-in="serve">remote host · bearer token</text>
+</svg>
