@@ -4,7 +4,7 @@ import type { Store } from './store.js';
 import { Pulse } from './pulse.js';
 import { ALIASES } from './registry.js';
 import { readonlyEnforcement } from './runtimes/types.js';
-import { snapshotDiff, takeSnapshot, type Snapshot } from './snapshot.js';
+import { canonicalPath, snapshotDiff, takeSnapshot, type Snapshot } from './snapshot.js';
 
 function commandEffect(command: Command, rows: EventRow[], task: Task): string {
   const seq = command.observed_seq;
@@ -50,7 +50,9 @@ export function coordinationLedger(store: Store, task: Task) {
 
 function normalizeObservedTarget(target: string, taskCwd: string, gitRootDir: string | null | undefined): string {
   if (!gitRootDir) return target;
-  const normalized = relative(gitRootDir, join(taskCwd, target)).replaceAll('\\', '/');
+  const canonicalRoot = canonicalPath(gitRootDir);
+  const canonicalCwd = canonicalPath(taskCwd);
+  const normalized = relative(canonicalRoot, join(canonicalCwd, target)).replaceAll('\\', '/');
   if (!normalized || isAbsolute(normalized) || normalized === '..' || normalized.startsWith('../')) {
     return target;
   }

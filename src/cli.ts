@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,7 +16,7 @@ import { asObject, readonlyEnforcement } from './runtimes/types.js';
 import { ALIASES, configDir, Registry } from './registry.js';
 import { runTask } from './runner.js';
 import { compose, scenes } from './scenes.js';
-import { collectGitDiff, takeSnapshot } from './snapshot.js';
+import { canonicalPath, collectGitDiff, takeSnapshot } from './snapshot.js';
 import { ownsProcess, Store } from './store.js';
 import type { CommandKind, EventRow, Task } from './types.js';
 import { parseSignals, waitForDatabase, watchTask } from './watch.js';
@@ -221,7 +221,7 @@ async function launch(store: Store, registry: Registry, name: 'start' | 'cast', 
     }
     return result;
   }
-  const cwd = realpathSync(args[1]);
+  const cwd = canonicalPath(args[1]);
   if (!statSync(cwd).isDirectory()) throw new CliError('cwd must be a directory');
   const parent = options.has('resume') ? store.task(options.get('resume')!) : null;
   const member = registry.get(options.get('to') ?? parent?.member ?? 'omp');

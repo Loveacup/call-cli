@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -19,9 +19,33 @@ import { Store } from '../src/store.js';
 const cliEntrypoint = join(import.meta.dirname, '../src/cli.js');
 const repoRoot = join(import.meta.dirname, '../..');
 
-function temp(t: { after: (fn: () => void) => void }, prefix = 'call-cli-agy-test-'): string {
+type CleanupContext = Pick<TestContext, 'after'>;
+const cleanupStacks = new WeakMap<CleanupContext, Array<() => unknown>>();
+
+function onCleanup(t: CleanupContext, fn: () => unknown): void {
+  let stack = cleanupStacks.get(t);
+  if (!stack) {
+    stack = [];
+    cleanupStacks.set(t, stack);
+    t.after(async () => {
+      let firstError: unknown;
+      while (stack!.length) {
+        const cb = stack!.pop()!;
+        try {
+          await cb();
+        } catch (error) {
+          firstError ??= error;
+        }
+      }
+      if (firstError !== undefined) throw firstError;
+    });
+  }
+  stack.push(fn);
+}
+
+function temp(t: CleanupContext, prefix = 'call-cli-agy-test-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  onCleanup(t, () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 
@@ -159,7 +183,8 @@ test('2A-1: SQLite Store migrates legacy v2 DB without agy_mode idempotently', t
   const dbPath = join(dir, 'legacy.sqlite3');
 
   const legacy = new DatabaseSync(dbPath);
-  legacy.exec(`
+  try {
+    legacy.exec(`
     CREATE TABLE jobs (
       id TEXT PRIMARY KEY,
       scene TEXT NOT NULL,
@@ -187,26 +212,32 @@ test('2A-1: SQLite Store migrates legacy v2 DB without agy_mode idempotently', t
       close_requested INTEGER NOT NULL DEFAULT 0
     ) STRICT;
   `);
-  legacy.prepare(`
+    legacy.prepare(`
     INSERT INTO jobs (id, scene, member, model, effort, mode, cwd, access, tier, status, prompt, before, parent, round, pid, pid_start_time, created_at)
     VALUES ('cc_0011223344556677', 'ask', 'omp', NULL, NULL, NULL, ?, 'read', 'T1_live_steer', 'completed', 'hi', '{}', NULL, 1, 1, 'boot', 1)
   `).run(cwd);
-  legacy.close();
+  } finally {
+    legacy.close();
+  }
 
   const s1 = new Store(dbPath);
-  const cols = s1.db.prepare('PRAGMA table_info(jobs)').all() as Array<{ name: string }>;
-  assert.ok(cols.some(col => col.name === 'agy_mode'));
-  assert.equal(s1.task('cc_0011223344556677').agy_mode, null);
+  let swarmTask: ReturnType<Store['reserve']>;
+  try {
+    const cols = s1.db.prepare('PRAGMA table_info(jobs)').all() as Array<{ name: string }>;
+    assert.ok(cols.some(col => col.name === 'agy_mode'));
+    assert.equal(s1.task('cc_0011223344556677').agy_mode, null);
 
-  const swarmTask = s1.reserve({
-    scene: 'ask', member: 'antigravity', tier: 'T1_live_steer', model: 'gemini-pro-orchestrator-neon',
-    effort: null, mode: null, agy_mode: 'swarm', cwd, access: 'read', prompt: '/swarm\nhi',
-    before: JSON.stringify(takeSnapshot(cwd)), parent: null, round: 1,
-  });
-  s1.dispose();
+    swarmTask = s1.reserve({
+      scene: 'ask', member: 'antigravity', tier: 'T1_live_steer', model: 'gemini-pro-orchestrator-neon',
+      effort: null, mode: null, agy_mode: 'swarm', cwd, access: 'read', prompt: '/swarm\nhi',
+      before: JSON.stringify(takeSnapshot(cwd)), parent: null, round: 1,
+    });
+  } finally {
+    s1.dispose();
+  }
 
   const s2 = new Store(dbPath);
-  t.after(() => s2.dispose());
+  onCleanup(t, () => s2.dispose());
   assert.equal(s2.task(swarmTask.id).agy_mode, 'swarm');
   assert.equal(s2.listTasks(true, 10).rows.find(r => r.task.id === swarmTask.id)?.task.agy_mode, 'swarm');
 });
@@ -237,14 +268,18 @@ test('2A-1: CLI & Hub expose agy_mode on list/show/close and enforce agy_mode re
   assert.match(badMalformed.stdout, /Malformed AGY model shorthand/);
 
   const store = new Store(dbPath);
-  const reserved = store.adopt(store.reserve({
-    scene: 'work', member: 'antigravity', tier: 'T1_live_steer', model: 'gemini-pro-orchestrator-neon',
-    effort: null, mode: null, agy_mode: 'swarm', cwd, access: 'write', prompt: '/swarm\nInspect',
-    before: JSON.stringify(takeSnapshot(cwd)), parent: null, round: 1,
-  }).id, process.pid);
-  store.setSession(reserved, 'nat-agy-1', 'T1_live_steer');
-  store.finish(reserved, 'completed', 'ok', null);
-  store.dispose();
+  let reserved: ReturnType<Store['adopt']>;
+  try {
+    reserved = store.adopt(store.reserve({
+      scene: 'work', member: 'antigravity', tier: 'T1_live_steer', model: 'gemini-pro-orchestrator-neon',
+      effort: null, mode: null, agy_mode: 'swarm', cwd, access: 'write', prompt: '/swarm\nInspect',
+      before: JSON.stringify(takeSnapshot(cwd)), parent: null, round: 1,
+    }).id, process.pid);
+    store.setSession(reserved, 'nat-agy-1', 'T1_live_steer');
+    store.finish(reserved, 'completed', 'ok', null);
+  } finally {
+    store.dispose();
+  }
 
   const listJson = JSON.parse((await runCli(['list', '--json'], env)).stdout) as { tasks: Array<{ task_id: string; agy_mode: string | null }> };
   assert.equal(listJson.tasks[0].task_id, reserved.id);
@@ -277,7 +312,7 @@ test('2A-1: CLI & Hub expose agy_mode on list/show/close and enforce agy_mode re
     signal: controller.signal,
     onListen: ready.resolve,
   });
-  t.after(async () => {
+  onCleanup(t, async () => {
     controller.abort();
     await server;
   });
@@ -459,7 +494,7 @@ test('2A-2: Windows launchers and spawnArgs quoting are present and free of pers
   }
   const cwd = temp(t);
   const memStore = new Store(':memory:');
-  t.after(() => memStore.dispose());
+  onCleanup(t, () => memStore.dispose());
   const row: { agy_mode?: string | null } = closeReport(
     memStore,
     {

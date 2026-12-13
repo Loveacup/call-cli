@@ -7,6 +7,9 @@ let pending;
 let loaded = false;
 let permissionResults = [];
 
+// Hard safety timer so no fixture process can ever linger if a test crashes.
+setTimeout(() => process.exit(0), 60_000).unref();
+
 function send(message) {
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
 }

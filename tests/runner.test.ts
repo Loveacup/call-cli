@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -89,15 +89,37 @@ function readRecordedPids(file: string): { rootPid?: number; grandchildPid?: num
   }
 }
 
-function sandbox(t: { after: (fn: () => void) => void }) {
+type CleanupContext = Pick<TestContext, 'after'>;
+const cleanupStacks = new WeakMap<CleanupContext, Array<() => unknown>>();
+
+function onCleanup(t: CleanupContext, fn: () => unknown): void {
+  let stack = cleanupStacks.get(t);
+  if (!stack) {
+    stack = [];
+    cleanupStacks.set(t, stack);
+    t.after(async () => {
+      let firstError: unknown;
+      while (stack!.length) {
+        const cb = stack!.pop()!;
+        try {
+          await cb();
+        } catch (error) {
+          firstError ??= error;
+        }
+      }
+      if (firstError !== undefined) throw firstError;
+    });
+  }
+  stack.push(fn);
+}
+
+function sandbox(t: CleanupContext) {
   const dir = mkdtempSync(join(tmpdir(), 'call-cli-runner-test-'));
+  onCleanup(t, () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const cwd = join(dir, 'project');
   mkdirSync(cwd);
   const store = new Store(join(dir, 'state.sqlite3'));
-  t.after(() => {
-    store.dispose();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  onCleanup(t, () => store.dispose());
   return { dir, cwd, store };
 }
 
@@ -160,7 +182,7 @@ async function waitForFile(file: string, timeoutMs = 4000): Promise<void> {
 test('P1-1: runTask reaps SIGTERM-ignoring grandchild MCP server and confirms shutdown', async t => {
   const { dir, cwd, store } = sandbox(t);
   const stateFile = join(dir, 'grandchild.json');
-  t.after(() => {
+  onCleanup(t, () => {
     const { rootPid, grandchildPid } = readRecordedPids(stateFile);
     forceKill(grandchildPid);
     forceKill(rootPid);
@@ -241,7 +263,7 @@ test('P1-1: Wire.close rejects on unconfirmed shutdown and runner persists shutd
 test('P1-2: hung ACP ignoring session/cancel still runs dispose, kills process tree, and preserves abandoned', async t => {
   const { dir, cwd, store } = sandbox(t);
   const stateFile = join(dir, 'hung.json');
-  t.after(() => {
+  onCleanup(t, () => {
     const { rootPid, grandchildPid } = readRecordedPids(stateFile);
     forceKill(grandchildPid);
     forceKill(rootPid);
@@ -634,7 +656,7 @@ test('D4: T1 runTask intervene advances turn/generation and executes continuatio
 
 test('D1, D2, D4 CLI E2E: guide, models, subcommand --help, start --resume, list, show, events, Orca exit 5', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'call-cli-v21-cli-e2e-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  onCleanup(t, () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const cwd = join(dir, 'project');
   const binDir = join(dir, 'bin');
   const cfgDir = join(dir, 'config');

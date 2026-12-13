@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { CliError } from './guard.js';
 import { fences } from './fences.js';
+import { canonicalPath } from './snapshot.js';
 
 import type { AgyMode, Command, CommandKind, CommandStatus, EventRow, RuntimeEvent, Status, Task } from './types.js';
 
@@ -251,7 +252,7 @@ export class Store {
   }
 
   reserve(input: Reservation): Task {
-    const cwd = realpathSync(input.cwd);
+    const cwd = canonicalPath(input.cwd);
     const started = processStart(process.pid);
     if (!started) throw new CliError('Cannot establish process identity');
     return this.transaction(() => {

@@ -1,6 +1,6 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createServer } from 'node:http';
@@ -14,7 +14,7 @@ import { Store, ownsProcess, processStart } from '../src/store.js';
 import { compactFrame, Pulse } from '../src/pulse.js';
 import { parseSignals, watchTask } from '../src/watch.js';
 import { closeReport, coordinationLedger } from '../src/ledger.js';
-import { collectGitDiff, snapshotDiff, takeSnapshot } from '../src/snapshot.js';
+import { canonicalPath, collectGitDiff, gitRoot, snapshotDiff, takeSnapshot } from '../src/snapshot.js';
 import { Redactor } from '../src/redaction.js';
 import { WorkspaceMonitor } from '../src/workspace-monitor.js';
 import { serveHub } from '../src/serve.js';
@@ -31,18 +31,42 @@ import { Wire } from '../src/runtimes/wire.js';
 import type { OpenOptions } from '../src/runtimes/types.js';
 import type { Access, RuntimeEvent, Task } from '../src/types.js';
 
-function temp(t: { after: (fn: () => void) => void }): string {
+type CleanupContext = Pick<TestContext, 'after'>;
+const cleanupStacks = new WeakMap<CleanupContext, Array<() => unknown>>();
+
+function onCleanup(t: CleanupContext, fn: () => unknown): void {
+  let stack = cleanupStacks.get(t);
+  if (!stack) {
+    stack = [];
+    cleanupStacks.set(t, stack);
+    t.after(async () => {
+      let firstError: unknown;
+      while (stack!.length) {
+        const cb = stack!.pop()!;
+        try {
+          await cb();
+        } catch (error) {
+          firstError ??= error;
+        }
+      }
+      if (firstError !== undefined) throw firstError;
+    });
+  }
+  stack.push(fn);
+}
+
+function temp(t: CleanupContext): string {
   const path = mkdtempSync(join(tmpdir(), 'call-cli-test-'));
-  t.after(() => rmSync(path, { recursive: true, force: true }));
+  onCleanup(t, () => rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return path;
 }
 
-function sandbox(t: { after: (fn: () => void) => void }) {
+function sandbox(t: CleanupContext) {
   const path = temp(t);
   const cwd = join(path, 'project');
   mkdirSync(cwd);
   const store = new Store(join(path, 'state.sqlite3'));
-  t.after(() => store.dispose());
+  onCleanup(t, () => store.dispose());
   return { path, cwd, store };
 }
 
@@ -105,7 +129,7 @@ test('writer reservation is atomic across connections, aliases, and nested direc
   try {
     assert.throws(() => reserve(second, alias, 'write'), /Writer already reserved/);
     assert.throws(() => reserve(second, nested, 'write'), /Writer already reserved/);
-    assert.equal(reserve(second, nested, 'read').cwd, realpathSync(nested));
+    assert.equal(reserve(second, nested, 'read').cwd, canonicalPath(nested));
     assert.ok(store.finish(first, 'abandoned', null, null));
     assert.throws(() => reserve(second, cwd, 'write'), /Writer already reserved/);
     store.release(first.id, task => closeReport(store, task));
@@ -198,7 +222,7 @@ test('unkeyed terminal settles stack top while explicit ID settles its own tool'
 test('watch subscribes to WAL writes from another connection and returns a bounded question frame', async t => {
   const { store, cwd } = sandbox(t);
   const other = new Store(store.path);
-  t.after(() => other.dispose());
+  onCleanup(t, () => other.dispose());
   const task = store.adopt(reserve(store, cwd).id, process.pid);
   const monitored = watchTask(store, task.id, parseSignals('question'), 1000);
   setTimeout(() => other.event(task, { kind: 'permission_requested', id: 'permission', ts: Date.now(),
@@ -272,7 +296,7 @@ test('registry queries real local LM Studio compatible endpoint and validates me
     response.end(JSON.stringify({ data: [{ id: 'engine-from-server' }, { id: false }] }));
   });
   server.listen(0, '127.0.0.1');
-  t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  onCleanup(t, () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
@@ -299,7 +323,7 @@ test('Kiro adapter refuses hot steer and uses a negotiated cancel/load to contin
   const options = openOptions(cwd, e => event.push(e));
   const profile = { ...kiroProfile, binary: process.execPath };
   const session = new AcpSession(profile, options, [nativeFixture, 'kiro']);
-  t.after(() => session.dispose());
+  onCleanup(t, () => session.dispose());
   assert.deepEqual(kiroArguments('3.8.2', options), ['acp', '--agent-engine', 'v3']);
   assert.deepEqual(kiroArguments('2.9.0', options), ['acp']);
   await session.initialize();
@@ -320,7 +344,7 @@ test('OMP native steering handshake and user-message chunks flow through ACP', a
   const events: RuntimeEvent[] = [];
   const session = new AcpSession({ ...ompProfile, binary: process.execPath },
     openOptions(cwd, event => events.push(event)), [nativeFixture, 'omp']);
-  t.after(() => session.dispose());
+  onCleanup(t, () => session.dispose());
   await session.initialize();
   const first = session.prompt('begin here', 'initial');
   assert.equal((await session.deliver('change direction', 'live-id', 'now')).landed, 'steered');
@@ -333,7 +357,7 @@ test('Hermes concurrent slash command travels through native prompt protocol', a
   const events: RuntimeEvent[] = [];
   const session = new AcpSession({ ...hermesProfile, binary: process.execPath },
     openOptions(cwd, event => events.push(event)), [nativeFixture, 'hermes']);
-  t.after(() => session.dispose());
+  onCleanup(t, () => session.dispose());
   await session.initialize();
   const first = session.prompt('start', 'original');
   assert.equal((await session.deliver('add this', 'hermes-id', 'now')).landed, 'steered');
@@ -353,7 +377,7 @@ test('OAR scripted runtime drives real Session.deliver with a streamed tool even
     turn.say('steered=' + turn.steered.join(','));
   } }));
   const session = await runtime.open(openOptions(cwd, event => events.push(event)));
-  t.after(() => session.dispose());
+  onCleanup(t, () => session.dispose());
   const turn = session.prompt('original query', 'prompt-id');
   await started.promise;
   const receipt = await session.deliver('correction', 'native-id', 'now');
@@ -381,7 +405,7 @@ test('workspace monitor reconciles actual creation, modification and deletion me
   writeFileSync(join(cwd, 'existing'), 'first');
   const events: RuntimeEvent[] = [];
   const monitor = new WorkspaceMonitor(cwd, event => events.push(event));
-  t.after(() => monitor.close());
+  onCleanup(t, () => monitor.close());
   writeFileSync(join(cwd, 'existing'), 'a longer replacement');
   writeFileSync(join(cwd, 'created'), 'new file');
   writeFileSync(join(cwd, 'node_modules', 'excluded'), 'not in task scope');
@@ -405,7 +429,7 @@ test('OMP home-relative transcript tolerates title metadata and reads a real app
   const session = new AcpSession({ ...ompProfile, binary: process.execPath, transcript: undefined }, {
     ...openOptions(cwd, event => events.push(event)), env: { ...process.env, HOME: home, OMP_CODING_AGENT_DIR: agent },
   }, [nativeFixture, 'omp']);
-  t.after(() => session.dispose());
+  onCleanup(t, () => session.dispose());
   await session.initialize();
   const file = join(sessionDir, '2000-01-01_' + session.id + '.jsonl');
   const write = (value: unknown) => JSON.stringify(value) + '\n';
@@ -454,7 +478,7 @@ test('hub handles request errors and repeats the Orca write guard across the HTT
     signal: controller.signal,
     onListen: ready.resolve,
   });
-  t.after(async () => {
+  onCleanup(t, async () => {
     controller.abort();
     await server;
   });
@@ -592,7 +616,7 @@ test('D1: hub exposes GET /v1/tasks, GET /v1/tasks/:id, and GET /v1/tasks/:id/ev
     signal: controller.signal,
     onListen: ready.resolve,
   });
-  t.after(async () => {
+  onCleanup(t, async () => {
     controller.abort();
     await server;
   });
@@ -733,7 +757,7 @@ test('D3: WorkspaceMonitor in Git repo ignores target/ and detects dirty edits v
   mkdirSync(join(cwd, 'target'));
   const events: RuntimeEvent[] = [];
   const monitor = new WorkspaceMonitor(cwd, event => events.push(event));
-  t.after(() => monitor.close());
+  onCleanup(t, () => monitor.close());
 
   writeFileSync(join(cwd, 'target', 'build.o'), 'ignored');
   monitor.reconcile();
@@ -804,7 +828,7 @@ test('D4: read-only isolation in OAR codex, OMP args, and ACP request_permission
     { ...openOptions(cwd, e => events.push(e), 'read'), env: { ...process.env, CALL_CLI_ACCESS: 'read' } },
     [nativeFixture, 'omp'],
   );
-  t.after(() => session.dispose());
+  onCleanup(t, () => session.dispose());
   await session.initialize();
   await session.prompt('REQUEST_PERMISSIONS', 'perm-req');
   const repliesText = events.filter(e => e.kind === 'text_delta').map(e => e.text).join('');
@@ -823,7 +847,7 @@ test('D4: Hermes steer attribution handles notice-only, redirect-only, and /stee
   const events: RuntimeEvent[] = [];
   const session = new AcpSession({ ...hermesProfile, binary: process.execPath },
     openOptions(cwd, e => events.push(e)), [nativeFixture, 'hermes']);
-  t.after(() => session.dispose());
+  onCleanup(t, () => session.dispose());
   await session.initialize();
 
   const p1 = session.prompt('start1', 'orig-1');
@@ -845,7 +869,7 @@ test('D4: T1 intervene aborts active turn on ACP and omp-rpc instead of hot stee
   const events: RuntimeEvent[] = [];
   const session = new AcpSession({ ...ompProfile, binary: process.execPath, transcript: undefined },
     openOptions(cwd, e => events.push(e)), [nativeFixture, 'omp']);
-  t.after(() => session.dispose());
+  onCleanup(t, () => session.dispose());
   await session.initialize();
 
   const p1 = session.prompt('slow initial', 'acp-p1');
@@ -903,7 +927,7 @@ rl.on('line', line => {
     access: 'read',
     observe: e => rpcEvents.push(e),
   });
-  t.after(() => rpcSession.dispose());
+  onCleanup(t, () => rpcSession.dispose());
   const rpcP1 = rpcSession.prompt('hang forever', 'rpc-p1');
   const rpcInt = await rpcSession.deliver('finish:after-abort', 'rpc-p2', 'interrupt');
   assert.equal(rpcInt.landed, 'prompted');
@@ -914,7 +938,7 @@ rl.on('line', line => {
   assert.ok(rpcEvents.some(e => e.kind === 'user_message' && e.input_id === 'rpc-p2'));
 });
 
-test('D4 & D2: parseVersion extracts semantic versions cleanly and Wire timeout=0 does not expire prematurely', async () => {
+test('D4 & D2: parseVersion extracts semantic versions cleanly and Wire timeout=0 does not expire prematurely', async t => {
   assert.equal(parseVersion('Hermes Agent v1.0.3 (2026.9.24) · stable'), '1.0.3');
   assert.equal(parseVersion('omp/19.4.9'), '19.4.9');
   assert.equal(parseVersion('kiro-cli 3.8.2'), '3.8.2');
@@ -929,12 +953,9 @@ test('D4 & D2: parseVersion extracts semantic versions cleanly and Wire timeout=
     () => {},
     () => {},
   );
-  try {
-    const res = await wire.rpc('slow/op', {}, 0);
-    assert.deepEqual(res, { ok: true });
-  } finally {
-    await wire.close();
-  }
+  onCleanup(t, () => wire.close());
+  const res = await wire.rpc('slow/op', {}, 0);
+  assert.deepEqual(res, { ok: true });
 });
 
 test('P2-1: closeReport normalizes subdir cwd_write targets to git_root without duplicates', t => {
@@ -948,7 +969,7 @@ test('P2-1: closeReport normalizes subdir cwd_write targets to git_root without 
   git(dir, '-c', 'user.name=F', '-c', 'user.email=f@e.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base');
 
   const store = new Store(join(dbDir, 'state.sqlite3'));
-  t.after(() => store.dispose());
+  onCleanup(t, () => store.dispose());
   const task = store.adopt(reserve(store, sub, 'read').id, process.pid);
   writeFileSync(join(sub, 'a.txt'), 'modified');
   store.event(task, { kind: 'cwd_write', ts: Date.now(), target: 'a.txt' });
@@ -1023,7 +1044,7 @@ test('P2-2 & P2-3: CLI/Hub reject sub-ms timeout and cap live show response at 5
     signal: controller.signal,
     onListen: ready.resolve,
   });
-  t.after(async () => {
+  onCleanup(t, async () => {
     controller.abort();
     await server;
   });
@@ -1070,7 +1091,7 @@ test('P1: OAR deliver interrupt returns non-blocking completion allowing concurr
   const runtime = oarRuntime(noSteerRuntime);
   const events: RuntimeEvent[] = [];
   const session = await runtime.open(openOptions(cwd, e => events.push(e)));
-  t.after(() => session.dispose());
+  onCleanup(t, () => session.dispose());
   const p1 = session.prompt('first', 'id-1');
   await delay(20);
   const cont = await session.deliver('second', 'id-2', 'interrupt');
@@ -1085,4 +1106,42 @@ test('P1: OAR deliver interrupt returns non-blocking completion allowing concurr
   await cont.completion;
   await p1;
   assert.ok(events.some(e => e.kind === 'text_delta' && e.text?.includes('oar-third=third-input')));
+});
+
+test('Windows CI fix: canonicalPath resolves aliased directories consistently across gitRoot, WorkspaceMonitor, and closeReport', t => {
+  const dir = temp(t);
+  const dbDir = temp(t);
+  const repo = join(dir, 'repo');
+  const alias = join(dir, 'repo-alias');
+  const sub = join(repo, 'sub');
+  mkdirSync(sub, { recursive: true });
+  git(repo, 'init', '-q');
+  writeFileSync(join(sub, 'a.txt'), 'original');
+  git(repo, 'add', 'sub/a.txt');
+  git(repo, '-c', 'user.name=F', '-c', 'user.email=f@e.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base');
+
+  symlinkSync(repo, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const unnormalizedSub = join(alias, '.', 'sub');
+
+  assert.equal(canonicalPath(alias), canonicalPath(repo));
+  assert.equal(gitRoot(unnormalizedSub), canonicalPath(repo));
+
+  const events: RuntimeEvent[] = [];
+  const monitor = new WorkspaceMonitor(unnormalizedSub, event => events.push(event));
+  onCleanup(t, () => monitor.close());
+
+  const store = new Store(join(dbDir, 'state.sqlite3'));
+  onCleanup(t, () => store.dispose());
+  const task = store.adopt(reserve(store, unnormalizedSub, 'read').id, process.pid);
+
+  writeFileSync(join(sub, 'a.txt'), 'edited');
+  writeFileSync(join(sub, 'b.txt'), 'added');
+  monitor.reconcile();
+  assert.deepEqual(events.map(e => e.target).sort(), ['a.txt', 'b.txt']);
+  for (const event of events) store.event(task, event);
+  store.finish(task, 'completed', 'done', null);
+
+  const report = store.release(task.id, row => closeReport(store, row));
+  assert.deepEqual(report.guard.readonly_violation_files, ['sub/a.txt', 'sub/b.txt']);
+  assert.deepEqual(report.guard.modified_files, ['sub/a.txt', 'sub/b.txt']);
 });

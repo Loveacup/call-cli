@@ -106,14 +106,21 @@ export function fileStamps(
   return files;
 }
 
+export function canonicalPath(target: string): string {
+  try {
+    return realpathSync.native(target);
+  } catch {
+    try {
+      return realpathSync(target);
+    } catch {
+      return resolve(target);
+    }
+  }
+}
+
 export function gitRoot(cwd: string): string | null {
   const root = git(cwd, ['rev-parse', '--show-toplevel'], true)?.trimEnd();
-  if (!root) return null;
-  try {
-    return realpathSync(root);
-  } catch {
-    return resolve(root);
-  }
+  return root ? canonicalPath(root) : null;
 }
 
 export function workingStamps(cwd: string): Record<string, FileStamp> {
@@ -123,14 +130,15 @@ export function workingStamps(cwd: string): Record<string, FileStamp> {
 export function gitWorkingStamps(cwd: string, repoRoot: string): Record<string, FileStamp> {
   const raw = git(cwd, ['status', '--porcelain=v1', '--no-renames', '-z', '-uall', '--', '.'], true);
   if (raw === null) return workingStamps(cwd);
-  const realCwd = realpathSync(cwd);
+  const realCwd = canonicalPath(cwd);
+  const realRoot = canonicalPath(repoRoot);
   const stamps: Record<string, FileStamp> = Object.create(null) as Record<string, FileStamp>;
   let count = 0;
   for (const line of gitPaths(raw)) {
     if (count >= MAX_FILE_ENTRIES) break;
     const repoPath = line.slice(3);
     if (!repoPath) continue;
-    const relPath = relative(realCwd, join(repoRoot, repoPath)).replaceAll('\\', '/');
+    const relPath = relative(realCwd, join(realRoot, repoPath)).replaceAll('\\', '/');
     if (!relPath || isAbsolute(relPath) || relPath === '..' || relPath.startsWith('../')) continue;
     if (relPath.split('/').some(part => IGNORED_DIRECTORIES.has(part))) continue;
     try {
