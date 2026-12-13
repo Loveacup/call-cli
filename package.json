@@ -1,6 +1,6 @@
 {
   "name": "call-cli",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "call-cli v2 microkernel",
   "main": "dist/src/cli.js",
   "type": "module",

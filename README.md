@@ -21,7 +21,7 @@ English · [简体中文](./README.zh-CN.md)
 <a id="why-call-cli"></a>
 ## Why Call CLI
 
-`call-cli` (`v2.1.0`) is an MIT-licensed cross-CLI coordination microkernel built on TypeScript, Node.js `>=24` (`node:sqlite` in WAL mode), native ACP/RPC adapters (`omp`, `hermes`, `kiro`), and `@botiverse/oar`. When you work inside one terminal coding agent and want an independent second opinion, a Git diff review from a different model family, or bounded implementation work handed to a peer CLI, `call-cli` spawns an isolated session, tracks live signals and workspace writes in local SQLite, and returns an audited close report.
+`call-cli` (`v2.1.1`) is an MIT-licensed cross-CLI coordination microkernel built on TypeScript, Node.js `>=24` (`node:sqlite` in WAL mode), native ACP/RPC adapters (`omp`, `hermes`, `kiro`), and `@botiverse/oar`. When you work inside one terminal coding agent and want an independent second opinion, a Git diff review from a different model family, or bounded implementation work handed to a peer CLI, `call-cli` spawns an isolated session, tracks live signals and workspace writes in local SQLite, and returns an audited close report.
 
 ### Scope and boundaries
 
@@ -35,7 +35,7 @@ English · [简体中文](./README.zh-CN.md)
 <a id="walkthrough"></a>
 ## Concrete walkthrough: supervising a cross-CLI task
 
-*Illustrative walkthrough (not a recorded live log). Command flags, JSON fields, and state transitions match the `v2.1.0` implementation.*
+*Illustrative walkthrough (not a recorded live log). Command flags, JSON fields, and state transitions match the `v2.1.1` implementation.*
 
 Suppose you are editing `/path/to/repo` inside **OMP** (or **Codex**) and delegate a bounded parser fix to a peer CLI while keeping full oversight:
 
