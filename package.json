@@ -1,12 +1,12 @@
 {
   "name": "call-cli",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "call-cli v2 microkernel",
   "main": "dist/src/cli.js",
   "type": "module",
   "scripts": {
-    "build": "tsc && node -e \"if (process.platform !== 'win32') require('node:fs').chmodSync('dist/src/cli.js', 0o755)\"",
-    "test": "node --test dist/tests/*.test.js",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node -e \"if (process.platform !== 'win32') require('node:fs').chmodSync('dist/src/cli.js', 0o755)\"",
+    "test": "node -e \"const fs = require('node:fs'); if (fs.statSync('tests', { throwIfNoEntry: false })?.isDirectory() === true) { fs.rmSync('dist-test', { recursive: true, force: true }); } else { console.error('Unit tests require a source checkout (tests/ not found). Verify an installed runtime with: call-cli doctor --json'); process.exit(1); }\" && tsc -p tsconfig.test.json && node --test dist-test/tests/*.test.js",
     "lint": "eslint src tests"
   },
   "dependencies": {

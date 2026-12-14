@@ -16,6 +16,10 @@ export interface PulsePolicy {
   recentMs: number;
 }
 
+export interface PulseFrameOptions {
+  released?: boolean;
+}
+
 const defaults: PulsePolicy = { churnCount: 8, churnMs: 90_000, stalledMs: 120_000, recentMs: 180_000 };
 const QUESTION_PATTERN = /^\s*CALLCLI_QUESTION(?:\s+([\w-]{1,32}))?\s*:\s*(.{1,280})/;
 const actions: Record<Shape, string> = {
@@ -24,6 +28,8 @@ const actions: Record<Shape, string> = {
   tool_churn: 'steer_narrow_scope',
   stalled: 'inspect_transport',
   waiting_input: 'answer',
+  finished: 'close',
+  closed: 'no_action',
 };
 
 function category(tool = ''): ToolKind {
@@ -209,26 +215,34 @@ export class Pulse {
     return Math.min(...times.filter(time => time > now), Infinity);
   }
 
-  frame(task: Task, signal: Signal, now: number) {
-    const shape = this.shape(now);
-    const next = terminal(task) ? 'close' : actions[shape];
-    const first = this.pendingQuestions()[0];
+  frame(task: Task, signal: Signal, now: number, options: PulseFrameOptions = {}) {
+    const isTerminal = terminal(task);
+    const isClosed = isTerminal && Boolean(options.released);
+    const shape: Shape = isClosed ? 'closed' : isTerminal ? 'finished' : this.shape(now);
+    const next = actions[shape];
+    const refNow = isTerminal ? (task.finished_at ?? now) : now;
+    const first = isTerminal ? undefined : this.pendingQuestions()[0];
     return {
       task_id: task.id,
       member: task.member,
       tier: task.tier,
       signal,
       shape,
-      elapsed_s: Math.max(0, Math.floor(((task.finished_at ?? now) - task.created_at) / 1000)),
+      elapsed_s: Math.max(0, Math.floor((refNow - task.created_at) / 1000)),
       context_pct: this.context,
       tools: { ...this.tools },
-      cwd_writes_recent: [...this.writes.values()].filter(at => now - at < this.policy.recentMs).length,
-      last_stage: terminal(task) ? task.status : this.stage,
-      pending_questions: this.questionIds(),
+      cwd_writes_recent: [...this.writes.values()].filter(at => refNow - at < this.policy.recentMs).length,
+      last_stage: isTerminal ? task.status : this.stage,
+      pending_questions: isTerminal ? [] : this.questionIds(),
       question_preview: first ? first.id + ': ' + first.text : null,
       suggested_action: next,
       next_hint: 'call-cli ' + ({
-        close: 'close', answer: 'answer', steer_narrow_scope: 'steer', inspect_transport: 'doctor', watch: 'watch',
+        close: 'close',
+        no_action: 'show',
+        answer: 'answer',
+        steer_narrow_scope: 'steer',
+        inspect_transport: 'doctor',
+        watch: 'watch',
       }[next] ?? 'pulse') + (next === 'inspect_transport' ? ' --live' : ' ' + task.id),
     };
   }

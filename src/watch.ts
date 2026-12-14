@@ -98,22 +98,24 @@ export function watchTask(store: Store, id: string, signals: ReadonlySet<string>
         }
         const task = store.task(id);
         const now = Date.now();
-        const shape = pulse.shape(now);
+        const isTerminal = terminal(task);
+        const shape = isTerminal ? undefined : pulse.shape(now);
         let signal: Signal | undefined;
-        if (terminal(task) && signals.has('done')) signal = 'done';
-        else if (signals.has('question') && shape === 'waiting_input') signal = 'question';
-        else if (signals.has('churn') && shape === 'tool_churn') signal = 'churn';
-        else if (signals.has('milestone') && pulse.milestone > baseline &&
+        if (isTerminal && signals.has('done')) signal = 'done';
+        else if (!isTerminal && signals.has('question') && shape === 'waiting_input') signal = 'question';
+        else if (!isTerminal && signals.has('churn') && shape === 'tool_churn') signal = 'churn';
+        else if (!isTerminal && signals.has('milestone') && pulse.milestone > baseline &&
           (!first || shape === 'progressing')) signal = 'milestone';
         else if (now >= deadline) signal = 'timeout';
         if (signal) {
           cleanup();
-          resolve(pulse.frame(task, signal, now));
+          resolve(pulse.frame(task, signal, now, { released: store.isReleased(task.id) }));
           return;
         }
         first = false;
         baseline = pulse.milestone;
-        timer = setTimeout(check, Math.max(1, Math.min(deadline, pulse.nextTransition(now)) - now));
+        const nextWake = isTerminal ? deadline : Math.min(deadline, pulse.nextTransition(now));
+        timer = setTimeout(check, Math.max(1, nextWake - now));
       } catch (error) {
         cleanup();
         reject(error);

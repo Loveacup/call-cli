@@ -21,7 +21,7 @@
 <a id="why-call-cli"></a>
 ## 为什么用 Call CLI
 
-`call-cli`（`v2.1.1`）是一个采用 MIT 许可证开源的跨 CLI 协作微内核，基于 TypeScript、Node.js `>=24`（内置 `node:sqlite` WAL 模式）、原生 ACP/RPC 适配器（`omp`、`hermes`、`kiro`）与 `@botiverse/oar` 构建。当你在某一个终端编程助手里改代码，想请异构模型给一份独立判断、让另一个 CLI 复审当前 Git diff，或把有界编码任务交给同伴运行时执行时，`call-cli` 会拉起隔离会话、在本地 SQLite 中持续追踪结构化信号与工作区写入，并在收尾时输出带证据账本的审计报告。
+`call-cli`（`v2.1.2`）是一个采用 MIT 许可证开源的跨 CLI 协作微内核，基于 TypeScript、Node.js `>=24`（内置 `node:sqlite` WAL 模式）、原生 ACP/RPC 适配器（`omp`、`hermes`、`kiro`）与 `@botiverse/oar` 构建。当你在某一个终端编程助手里改代码，想请异构模型给一份独立判断、让另一个 CLI 复审当前 Git diff，或把有界编码任务交给同伴运行时执行时，`call-cli` 会拉起隔离会话、在本地 SQLite 中持续追踪结构化信号与工作区写入，并在收尾时输出带证据账本的审计报告。
 
 ### 能力边界与适用范围
 
@@ -35,7 +35,7 @@
 <a id="walkthrough"></a>
 ## 场景走查：在终端监管一次跨 CLI 写任务
 
-*示意走查，非真实录屏日志。下文命令参数、JSON 字段与状态流转均与 `v2.1.1` 实际实现一致。*
+*示意走查，非真实录屏日志。下文命令参数、JSON 字段与状态流转均与 `v2.1.2` 实际实现一致。*
 
 假设你正在终端里用 **OMP**（或 **Codex**）修改 `/path/to/repo`，需要把一处解析器边界修复交给同伴 CLI 执行，同时自己掌握每一步判断：
 
@@ -308,6 +308,8 @@ npm run lint
 npm test
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 ```
+
+> 说明：`npm test` 会将测试编译到 `dist-test/`，仅在包含 `tests/` 的源码仓库中运行；已安装的运行时副本仅包含运行时文件，请使用 `call-cli doctor --json` 验证。
 
 **仓库目录结构**
 

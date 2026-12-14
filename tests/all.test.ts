@@ -1,15 +1,20 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync,
+  rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { scriptedRuntime } from '@botiverse/oar/testing';
 import type { Runtime } from '@botiverse/oar';
-import { authorize, cooldownScope, isOrcaContext, SecretStore } from '../src/guard.js';
+import {
+  authorize, cooldownScope, HOST_SESSION_VARS, isOrcaContext, SecretStore, spawnArgs,
+} from '../src/guard.js';
 import { Store, ownsProcess, processStart } from '../src/store.js';
 import { compactFrame, Pulse } from '../src/pulse.js';
 import { parseSignals, watchTask } from '../src/watch.js';
@@ -1144,4 +1149,226 @@ test('Windows CI fix: canonicalPath resolves aliased directories consistently ac
   const report = store.release(task.id, row => closeReport(store, row));
   assert.deepEqual(report.guard.readonly_violation_files, ['sub/a.txt', 'sub/b.txt']);
   assert.deepEqual(report.guard.modified_files, ['sub/a.txt', 'sub/b.txt']);
+});
+
+test('v2.1.2: Pulse.frame lifecycle distinguishes active, terminal-unclosed (finished), and closed with deterministic snapshots and <=499B compactFrame', async t => {
+  const { store, cwd } = sandbox(t);
+  const task = store.adopt(reserve(store, cwd, 'write').id, process.pid);
+  const start = task.created_at;
+  const pulse = new Pulse(start);
+
+  const activeExploring = pulse.frame(task, 'pulse', start + 1_000);
+  assert.equal(activeExploring.shape, 'exploring');
+  assert.equal(activeExploring.suggested_action, 'watch');
+  assert.equal(activeExploring.next_hint, 'call-cli watch ' + task.id);
+  assert.deepEqual(activeExploring.pending_questions, []);
+  assert.equal(activeExploring.question_preview, null);
+
+  const writeEvent: RuntimeEvent = { kind: 'cwd_write', target: 'src/a.ts', ts: start };
+  const questionEvent: RuntimeEvent = {
+    kind: 'text_delta',
+    ts: start,
+    text: 'CALLCLI_QUESTION q_unanswered: Need input?\n',
+  };
+  const exitEvent: RuntimeEvent = { kind: 'transport_exit', ts: start };
+
+  const s1 = store.event(task, writeEvent)!;
+  pulse.apply(writeEvent, s1);
+  const activeProgressing = pulse.frame(task, 'milestone', start + 2_000);
+  assert.equal(activeProgressing.shape, 'progressing');
+  assert.equal(activeProgressing.suggested_action, 'watch');
+  assert.equal(activeProgressing.cwd_writes_recent, 1);
+
+  const s2 = store.event(task, questionEvent)!;
+  pulse.apply(questionEvent, s2);
+  const activeWaiting = pulse.frame(task, 'question', start + 3_000);
+  assert.equal(activeWaiting.shape, 'waiting_input');
+  assert.equal(activeWaiting.suggested_action, 'answer');
+  assert.equal(activeWaiting.next_hint, 'call-cli answer ' + task.id);
+  assert.deepEqual(activeWaiting.pending_questions, ['q_unanswered']);
+  assert.equal(activeWaiting.question_preview, 'q_unanswered: Need input?');
+
+  const s3 = store.event(task, exitEvent)!;
+  pulse.apply(exitEvent, s3);
+  assert.ok(store.finish(task, 'completed', 'done', null));
+
+  const done = store.task(task.id);
+  const finishedAt = done.finished_at!;
+  const earlyFrame = pulse.frame(done, 'pulse', finishedAt + 1_000);
+  const laterFrame = pulse.frame(done, 'pulse', finishedAt + 600_000);
+  assert.deepEqual(laterFrame, earlyFrame);
+  assert.equal(earlyFrame.shape, 'finished');
+  assert.equal(earlyFrame.suggested_action, 'close');
+  assert.equal(earlyFrame.next_hint, 'call-cli close ' + done.id);
+  assert.equal(earlyFrame.last_stage, 'completed');
+  assert.equal(earlyFrame.cwd_writes_recent, 1);
+  assert.equal(earlyFrame.elapsed_s, Math.max(0, Math.floor((finishedAt - done.created_at) / 1000)));
+  assert.deepEqual(earlyFrame.pending_questions, []);
+  assert.equal(earlyFrame.question_preview, null);
+
+  for (const status of ['failed', 'abandoned'] as const) {
+    const f = pulse.frame({ ...done, status }, 'done', finishedAt + 600_000);
+    assert.equal(f.shape, 'finished');
+    assert.equal(f.suggested_action, 'close');
+    assert.equal(f.next_hint, 'call-cli close ' + done.id);
+    assert.equal(f.last_stage, status);
+  }
+
+  const closedFrame = pulse.frame(done, 'pulse', finishedAt + 600_000, { released: true });
+  assert.equal(closedFrame.shape, 'closed');
+  assert.equal(closedFrame.suggested_action, 'no_action');
+  assert.equal(closedFrame.next_hint, 'call-cli show ' + done.id);
+  assert.equal(closedFrame.last_stage, 'completed');
+  assert.equal(closedFrame.cwd_writes_recent, 1);
+  assert.deepEqual(closedFrame.pending_questions, []);
+  assert.equal(closedFrame.question_preview, null);
+
+  assert.ok(Buffer.byteLength(compactFrame(earlyFrame)) <= 499);
+  assert.ok(Buffer.byteLength(compactFrame(closedFrame)) <= 499);
+  const longMemberTask = { ...done, member: 'very-long-member-name-'.repeat(12) };
+  assert.ok(Buffer.byteLength(compactFrame(pulse.frame(longMemberTask, 'done', finishedAt + 600_000))) <= 499);
+  assert.ok(Buffer.byteLength(compactFrame(pulse.frame(longMemberTask, 'done', finishedAt + 600_000, { released: true }))) <= 499);
+
+  const watchedDone = await watchTask(store, done.id, parseSignals('done'), 1000);
+  assert.equal(watchedDone.signal, 'done');
+  assert.equal(watchedDone.shape, 'finished');
+  assert.equal(watchedDone.suggested_action, 'close');
+  assert.equal(watchedDone.next_hint, 'call-cli close ' + done.id);
+  assert.deepEqual(watchedDone.pending_questions, []);
+  assert.equal(watchedDone.question_preview, null);
+
+  const watchedQuestionTimeout = await watchTask(store, done.id, parseSignals('question'), 0);
+  assert.equal(watchedQuestionTimeout.signal, 'timeout');
+  assert.equal(watchedQuestionTimeout.shape, 'finished');
+  assert.equal(watchedQuestionTimeout.suggested_action, 'close');
+  assert.deepEqual(watchedQuestionTimeout.pending_questions, []);
+
+  store.release(done.id, row => closeReport(store, row));
+  const watchedClosed = await watchTask(store, done.id, parseSignals('done'), 1000);
+  assert.equal(watchedClosed.signal, 'done');
+  assert.equal(watchedClosed.shape, 'closed');
+  assert.equal(watchedClosed.suggested_action, 'no_action');
+  assert.equal(watchedClosed.next_hint, 'call-cli show ' + done.id);
+  assert.deepEqual(watchedClosed.pending_questions, []);
+  assert.equal(watchedClosed.question_preview, null);
+});
+
+test('v2.1.2: CLI pulse, show, and watch --until done reflect unclosed (finished) vs closed task lifecycle', async t => {
+  const dir = temp(t);
+  const cwd = join(dir, 'project');
+  mkdirSync(cwd);
+  const dbPath = join(dir, 'state.sqlite3');
+  const entrypoint = join(import.meta.dirname, '../src/cli.js');
+
+  const store = new Store(dbPath);
+  const task = store.adopt(reserve(store, cwd, 'write').id, process.pid);
+  store.event(task, { kind: 'cwd_write', ts: task.created_at, target: 'a.txt' });
+  store.event(task, { kind: 'text_delta', ts: task.created_at, text: 'CALLCLI_QUESTION q_hist: Historical question?\n' });
+  assert.ok(store.finish(task, 'completed', 'all good', null));
+  store.dispose();
+
+  const env: NodeJS.ProcessEnv = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => !HOST_SESSION_VARS.test(name) && !name.startsWith('CALL_CLI_')),
+    ),
+    CALL_CLI_DB: dbPath,
+    CALL_CLI_CONFIG_DIR: dir,
+  };
+  const runCli = async (args: string[]) => {
+    const child = spawn(process.execPath, [entrypoint, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += String(chunk); });
+    child.stderr.on('data', chunk => { stderr += String(chunk); });
+    const [code] = await once(child, 'close') as [number | null];
+    return { code, stdout, stderr };
+  };
+
+  interface PulsePayload {
+    signal: string;
+    shape: string;
+    suggested_action: string;
+    next_hint: string;
+    pending_questions: string[];
+    question_preview: string | null;
+  }
+
+  const pulseUnclosed = await runCli(['pulse', task.id, '--json']);
+  assert.equal(pulseUnclosed.code, 0, pulseUnclosed.stderr + pulseUnclosed.stdout);
+  const pulseUnclosedJson = JSON.parse(pulseUnclosed.stdout) as PulsePayload;
+  assert.equal(pulseUnclosedJson.shape, 'finished');
+  assert.equal(pulseUnclosedJson.suggested_action, 'close');
+  assert.equal(pulseUnclosedJson.next_hint, 'call-cli close ' + task.id);
+  assert.deepEqual(pulseUnclosedJson.pending_questions, []);
+  assert.equal(pulseUnclosedJson.question_preview, null);
+
+  const showUnclosed = await runCli(['show', task.id, '--json']);
+  assert.equal(showUnclosed.code, 0, showUnclosed.stderr + showUnclosed.stdout);
+  const showUnclosedJson = JSON.parse(showUnclosed.stdout) as {
+    pending_questions: Array<{ id: string; text: string }>;
+    pulse: PulsePayload;
+  };
+  assert.equal(showUnclosedJson.pulse.shape, 'finished');
+  assert.equal(showUnclosedJson.pulse.suggested_action, 'close');
+  assert.equal(showUnclosedJson.pulse.next_hint, 'call-cli close ' + task.id);
+  assert.deepEqual(showUnclosedJson.pulse.pending_questions, []);
+  assert.equal(showUnclosedJson.pulse.question_preview, null);
+  assert.deepEqual(showUnclosedJson.pending_questions, [{ id: 'q_hist', text: 'Historical question?' }]);
+
+  const watchUnclosed = await runCli(['watch', task.id, '--until', 'done', '--timeout', '5', '--json']);
+  assert.equal(watchUnclosed.code, 0, watchUnclosed.stderr + watchUnclosed.stdout);
+  assert.ok(Buffer.byteLength(watchUnclosed.stdout.trim()) <= 499);
+  const watchUnclosedJson = JSON.parse(watchUnclosed.stdout) as PulsePayload;
+  assert.equal(watchUnclosedJson.signal, 'done');
+  assert.equal(watchUnclosedJson.shape, 'finished');
+  assert.equal(watchUnclosedJson.suggested_action, 'close');
+  assert.equal(watchUnclosedJson.next_hint, 'call-cli close ' + task.id);
+
+  const closedRes = await runCli(['close', task.id, '--json']);
+  assert.equal(closedRes.code, 0, closedRes.stderr + closedRes.stdout);
+
+  const pulseClosed = await runCli(['pulse', task.id, '--json']);
+  assert.equal(pulseClosed.code, 0, pulseClosed.stderr + pulseClosed.stdout);
+  const pulseClosedJson = JSON.parse(pulseClosed.stdout) as PulsePayload;
+  assert.equal(pulseClosedJson.shape, 'closed');
+  assert.equal(pulseClosedJson.suggested_action, 'no_action');
+  assert.equal(pulseClosedJson.next_hint, 'call-cli show ' + task.id);
+  assert.deepEqual(pulseClosedJson.pending_questions, []);
+  assert.equal(pulseClosedJson.question_preview, null);
+
+  const showClosed = await runCli(['show', task.id, '--json']);
+  assert.equal(showClosed.code, 0, showClosed.stderr + showClosed.stdout);
+  const showClosedJson = JSON.parse(showClosed.stdout) as { pulse: PulsePayload };
+  assert.equal(showClosedJson.pulse.shape, 'closed');
+  assert.equal(showClosedJson.pulse.suggested_action, 'no_action');
+  assert.equal(showClosedJson.pulse.next_hint, 'call-cli show ' + task.id);
+  assert.deepEqual(showClosedJson.pulse.pending_questions, []);
+  assert.equal(showClosedJson.pulse.question_preview, null);
+
+  const watchClosed = await runCli(['watch', task.id, '--until', 'done', '--timeout', '5', '--json']);
+  assert.equal(watchClosed.code, 0, watchClosed.stderr + watchClosed.stdout);
+  assert.ok(Buffer.byteLength(watchClosed.stdout.trim()) <= 499);
+  const watchClosedJson = JSON.parse(watchClosed.stdout) as PulsePayload;
+  assert.equal(watchClosedJson.signal, 'done');
+  assert.equal(watchClosedJson.shape, 'closed');
+  assert.equal(watchClosedJson.suggested_action, 'no_action');
+  assert.equal(watchClosedJson.next_hint, 'call-cli show ' + task.id);
+});
+
+test('v2.1.2: npm test fails fast with clear guidance in an installed runtime directory without tests/', t => {
+  const pkgDir = temp(t);
+  copyFileSync(join(import.meta.dirname, '../../package.json'), join(pkgDir, 'package.json'));
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toLowerCase().startsWith('npm_')));
+  const cmd = spawnArgs('npm', ['test'], cleanEnv);
+  const result = spawnSync(cmd.file, cmd.args, {
+    cwd: pkgDir,
+    env: cleanEnv,
+    encoding: 'utf8',
+    windowsHide: true,
+    windowsVerbatimArguments: cmd.verbatim,
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /source checkout/i);
+  assert.match(result.stderr, /call-cli doctor --json/);
+  assert.equal(existsSync(join(pkgDir, 'dist-test')), false);
 });

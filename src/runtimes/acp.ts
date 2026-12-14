@@ -104,7 +104,7 @@ export class AcpSession implements ManagedSession {
   async initialize(): Promise<void> {
     const init = await this.wire.rpc('initialize', {
       protocolVersion: 1, clientCapabilities: {},
-      clientInfo: { name: 'call-cli', version: '2.1.1' },
+      clientInfo: { name: 'call-cli', version: '2.1.2' },
     });
     if (init.protocolVersion !== 1) throw new CliError('Incompatible ACP protocol');
     const capabilities = asObject(init.agentCapabilities);

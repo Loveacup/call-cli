@@ -443,7 +443,7 @@ function showTask(store: Store, id: string) {
     holds_writer_lock: store.holdsWriterLock(task.id),
     readonly_enforcement: readonlyEnforcement(resolveRuntimeId(task.member)),
     pending_questions: pulse.pendingQuestions(),
-    pulse: pulse.frame(task, 'pulse', Date.now()),
+    pulse: pulse.frame(task, 'pulse', Date.now(), { released: store.isReleased(task.id) }),
     ledger: coordinationLedger(store, task),
     response,
     response_truncated: responseTruncated,
@@ -637,7 +637,8 @@ async function main(): Promise<void> {
       result = await launch(store, new Registry(), name, positionals, values);
     } else if (name === 'pulse') {
       requireCount(positionals, 0, 1);
-      const frame = (task: Task) => foldPulse(task, store.events(task.id)).frame(task, 'pulse', Date.now());
+      const frame = (task: Task) =>
+        foldPulse(task, store.events(task.id)).frame(task, 'pulse', Date.now(), { released: store.isReleased(task.id) });
       result = positionals.length ? frame(store.task(positionals[0])) : store.active().map(frame);
     } else if (name === 'list') {
       requireCount(positionals, 0);
