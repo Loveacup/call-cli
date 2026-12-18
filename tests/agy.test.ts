@@ -472,15 +472,30 @@ test('2A-2: serveHub & Remote default to flat CALL_CLI_SERVE_TOKEN with dotted f
 });
 
 test('2A-2: Windows launchers and spawnArgs quoting are present and free of personal paths', t => {
-  const cmd = readFileSync(join(repoRoot, 'integrations/windows/call-cli-v2.cmd'), 'utf8');
-  const ps1 = readFileSync(join(repoRoot, 'integrations/windows/serve-start.ps1'), 'utf8');
+  const windowsDir = join(repoRoot, 'integrations/windows');
+  const cmd = readFileSync(join(windowsDir, 'call-cli-v2.cmd'), 'utf8');
+  const ps1 = readFileSync(join(windowsDir, 'serve-start.ps1'), 'utf8');
+  const common = readFileSync(join(windowsDir, 'serve-common.ps1'), 'utf8');
+  const tray = readFileSync(join(windowsDir, 'serve-tray.ps1'), 'utf8');
+  const vbs = readFileSync(join(windowsDir, 'serve-tray.vbs'), 'utf8');
+  const deploy = readFileSync(join(windowsDir, 'deploy-serve-tray.ps1'), 'utf8');
   assert.match(cmd, /%USERPROFILE%\\\.local\\share\\call-cli-v2\\dist\\src\\cli\.js/);
   assert.match(cmd, /exit \/b %ERRORLEVEL%/);
-  assert.match(ps1, /SOPS_AGE_KEY_FILE/);
-  assert.match(ps1, /\.config\\sops\\age\\keys\.txt/);
-  assert.match(ps1, /sops\\age\\keys\.txt/);
+  assert.match(common, /SOPS_AGE_KEY_FILE/);
+  assert.match(common, /\.config\\sops\\age\\keys\.txt/);
+  assert.match(common, /sops\\age\\keys\.txt/);
+  assert.match(ps1, /Initialize-CallCliServeEnvironment/);
   assert.match(ps1, /serve --bind \$Bind/);
-  for (const content of [cmd, ps1]) {
+  assert.match(tray, /System\.Windows\.Forms\.NotifyIcon/);
+  assert.match(tray, /System\.Threading\.Mutex/);
+  assert.match(tray, /serve\.log/);
+  assert.match(tray, /restart\.request/);
+  assert.match(tray, /Restart-Serve/);
+  assert.match(vbs, /shell\.Run\(cmd, 0, True\)/);
+  assert.match(deploy, /Export-ScheduledTask/);
+  assert.match(deploy, /Register-ScheduledTask/);
+  assert.match(deploy, /serve-tray\.vbs/);
+  for (const content of [cmd, ps1, common, tray, vbs, deploy]) {
     assert.equal(/\/Users\/|C:\\Users\\[^\\]*alex|\/Volumes\//i.test(content), false);
   }
   const argsResult = spawnArgs('tool', ['--flag', 'two words']);
